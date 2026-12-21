@@ -17,3 +17,20 @@ NekoBox for Android 1.4.2 removes the hybrid TLS key share required by Xray-core
 A desktop test over an existing VPN does not verify the phone's ordinary path. Stop any failing system VPN before a standalone test. Check ordinary Android application traffic and the observed exit IP as well as the client's built-in latency test.
 
 On the tested Android Wi-Fi path, the official v2rayNG 2.4.0 prerelease with core 26.11.9 retained the subscription after an in-place update from 2.3.15. With its Android VPN active, two batches of eight HTTPS requests completed and two exit-IP services in Chrome showed the expected VPS address. These results apply to the tested phone, network and release.
+
+## XHTTP with an HTTPS site
+
+Use a fresh dedicated Ubuntu 24.04 or 26.04 VPS and a domain you control. In DNS, give the exact hostname one A record pointing directly to the public IPv4 address of the VPS. Remove conflicting AAAA records and disable CDN proxying. Keep TCP/443 available to the public and allow the management SSH port. A certificate request will make the hostname visible in public certificate transparency logs.
+
+1. Register the server by IPv4 with its SSH credentials. Use **Проверить SSH**.
+2. Choose **Развернуть Xray → XHTTP + TLS · свой сайт**. Enter the DNS name without a URL scheme, path or port. The first deployment is always hidden.
+3. The worker checks DNS before the first deployment, installs Docker as needed and runs the pinned Xray and Caddy images. Caddy answers on TCP/443, serves the bundled browser-local world clock at the site root and obtains and renews its certificate with the TLS-ALPN-01 challenge. No DNS credentials are stored. No HTTP listener on port 80 is required. The site source is `internal/deployer/site/index.html`.
+4. The worker verifies the site document over TLS, then uses a temporary Xray client to send an HTTPS request through XHTTP with the same hostname and verified certificate. This test runs at the VPS. Test the public route from home and mobile networks separately.
+5. In **Серверы**, select **Проверить на устройстве** and an Xray-enabled device belonging to the signed-in administrator. If necessary, first issue Xray on that device in **Устройства**. Import the private QR or individual VLESS link in a client supporting XHTTP packet-up with TLS and HTTP/2. Keep the link private. The trial does not change subscription URLs.
+6. **Добавить в подписки** publishes a ready node and triggers the usual first-publication event. Existing Xray subscribers refresh their subscriptions. Clients using AmneziaWG keep their current profiles. Hiding a node removes it from refreshed subscriptions. Previously imported individual links can continue to work until access is revoked.
+
+The external session uses VLESS over XHTTP with TLS. This mode does not request the optional VLESS Encryption extension or Vision. Caddy passes only the configured XHTTP path to Xray over h2c on a dedicated Docker bridge. The Xray backend has no host port. Site certificate storage stays on the VPS under `/opt/cu-chi/<server-id>/xhttp/data`. Never publish that directory, private links, QR codes or unredacted logs. The NAS backup does not include Caddy's certificate storage.
+
+An existing REALITY server keeps its existing settings and links. Transport changes in place are rejected. The site hostname can be corrected after a failed first attempt and before the next retry. Once applied it is fixed. If the same SSH host changes IP, update the A record as well as the server inventory. Confirm public reachability before relying on the node. Profile updates restart the Xray backend briefly, leaving an unchanged site running. A failed trial restores the previous containers when available. DNS or ACME failure does not count as a successful deployment.
+
+[Transport reference](https://xtls.github.io/en/config/transports/xhttp.html) · [Caddy ACME](https://caddyserver.com/docs/caddyfile/directives/tls) · [TLS-ALPN-01 challenge](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01)

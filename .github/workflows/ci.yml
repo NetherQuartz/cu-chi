@@ -49,6 +49,8 @@ jobs:
           systemd-analyze verify "$RUNNER_TEMP/cu-chi-guard.service"
           sudo bash internal/deployer/hardening-firewall-test.sh
           bash tests/guard/run.sh
+      - name: Verify XHTTP, HTTPS site and deployment rollback with an ephemeral certificate
+        run: XHTTP_DEPLOY_TEST=true go test -v -count=1 ./internal/deployer -run TestXHTTPDeployment
       - name: Verify automatic REALITY deployment and VLESS traffic
         run: XRAY_DEPLOY_TEST=true go test -v -count=1 ./internal/deployer -run TestXrayDeployment
       - run: go build ./cmd/cuchi

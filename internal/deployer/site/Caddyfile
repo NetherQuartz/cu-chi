@@ -1,0 +1,32 @@
+{
+    admin off
+    persist_config off
+    https_port 8443
+    auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
+}
+https://{{DOMAIN}} {
+    tls {
+        issuer acme {
+            disable_http_challenge
+        }
+    }
+    @xhttp path /{{SHORT}} /{{SHORT}}/*
+    handle @xhttp {
+        reverse_proxy h2c://cuchi-xray:8081 {
+            flush_interval -1
+            header_up -X-Forwarded-For
+        }
+    }
+    handle {
+        header {
+            X-Content-Type-Options nosniff
+            Referrer-Policy no-referrer
+            Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        }
+        root * /srv
+        file_server
+    }
+}

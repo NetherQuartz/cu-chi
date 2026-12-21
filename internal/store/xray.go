@@ -3,10 +3,15 @@ package store
 import (
 	"context"
 	"errors"
+	"net/netip"
+
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 	"github.com/jackc/pgx/v5"
 )
 
 type XNode struct {
+	Transport     string `json:"transport"`
+	Domain        string `json:"domain"`
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Host          string `json:"-"`
@@ -25,7 +30,7 @@ type XDevice struct {
 }
 
 func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
-	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
+	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -33,14 +38,54 @@ func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
 	out := []XNode{}
 	for rows.Next() {
 		var n XNode
-		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published); e != nil {
+		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain); e != nil {
 			return nil, e
 		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
 }
+
+var (
+	ErrXrayHost      = errors.New("XHTTP requires IPv4 and a separate SSH port")
+	ErrXrayConfig    = errors.New("invalid Xray transport or domain")
+	ErrXrayImmutable = errors.New("Xray configuration is locked")
+	ErrXrayHidden    = errors.New("XHTTP must start unpublished")
+	ErrXrayPending   = errors.New("XHTTP is not ready for publication")
+)
+
+func validXHTTPHost(host string, port int) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Is4() && port != 443
+}
+
+type XDeployment struct {
+	Transport string `json:"transport"`
+	Domain    string `json:"domain"`
+	Published bool   `json:"published"`
+}
+
 func (s *Store) XDeploy(ctx context.Context, u User, id string, key []byte, pub, short string, published bool) error {
+	return s.XDeployConfigured(ctx, u, id, key, pub, short, XDeployment{Published: published})
+}
+
+// An omitted transport retries the existing mode. Only a new node defaults to REALITY.
+func (s *Store) XDeployConfigured(ctx context.Context, u User, id string, key []byte, pub, short string, opt XDeployment) error {
+	switch opt.Transport {
+	case "", "reality":
+		if opt.Domain != "" {
+			return ErrXrayConfig
+		}
+	case "xhttp":
+		if !xray.ValidDomain(opt.Domain) {
+			return ErrXrayConfig
+		}
+		if opt.Published {
+			return ErrXrayHidden
+		}
+	default:
+		return ErrXrayConfig
+	}
 	tx, e := vpnTx(ctx, s)
 	if e != nil {
 		return e
@@ -49,12 +94,45 @@ func (s *Store) XDeploy(ctx context.Context, u User, id string, key []byte, pub,
 	if e = checkGuardProtocol(ctx, tx, id, true); e != nil {
 		return e
 	}
-	tag, e := tx.Exec(ctx, `INSERT INTO xray_nodes(server_id,identity,public_key,short_id,published) SELECT id,$2,$3,$4,$5 FROM servers WHERE id=$1 AND deleted_at IS NULL ON CONFLICT(server_id) DO UPDATE SET revision=nextval('xray_revision'),retry_at=now(),error=''`, id, key, pub, short, published)
+	var host, transport, domain string
+	var port int
+	var canCorrect bool
+	e = tx.QueryRow(ctx, `SELECT s.hostname,s.ssh_port,COALESCE(n.transport,''),COALESCE(n.domain,''),
+ COALESCE(n.applied=0 AND NOT n.published AND n.error<>'' AND n.retry_at>clock_timestamp(),false)
+ FROM servers s LEFT JOIN xray_nodes n ON n.server_id=s.id WHERE s.id=$1 AND s.deleted_at IS NULL`, id).Scan(&host, &port, &transport, &domain, &canCorrect)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
 	if e != nil {
 		return e
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if opt.Transport == "" {
+		opt.Transport, opt.Domain = transport, domain
+		if opt.Transport == "" {
+			opt.Transport = "reality"
+		}
+	}
+	if transport != "" && transport != opt.Transport {
+		return ErrXrayImmutable
+	}
+	if opt.Transport == "xhttp" && !validXHTTPHost(host, port) {
+		return ErrXrayHost
+	}
+	if transport != "" && domain != opt.Domain {
+		// Before the first success, only allow corrections inside the retry
+		// delay. XNext uses the same queue lock and cannot claim this revision.
+		if !canCorrect {
+			return ErrXrayImmutable
+		}
+		if e = lockServerEdit(ctx, tx, id); e != nil {
+			return e
+		}
+	}
+	_, e = tx.Exec(ctx, `INSERT INTO xray_nodes(server_id,identity,public_key,short_id,published,transport,domain)
+ VALUES($1,$2,$3,$4,$5,$6,$7)
+ ON CONFLICT(server_id) DO UPDATE SET domain=excluded.domain,revision=nextval('xray_revision'),retry_at=now(),error=''`, id, key, pub, short, opt.Published, opt.Transport, opt.Domain)
+	if e != nil {
+		return e
 	}
 	if e = audit(ctx, tx, u.ID, "xray.deploy", id); e != nil {
 		return e
@@ -82,6 +160,16 @@ func (s *Store) XPublish(ctx context.Context, id string, published bool) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if published {
+		var pending bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp'
+   AND (applied=0 OR applied<>revision OR error<>''))`, id).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return ErrXrayPending
+		}
+	}
 	tag, err := tx.Exec(ctx, "UPDATE xray_nodes SET published=$2 WHERE server_id=$1", id, published)
 	if err != nil {
 		return err
@@ -131,7 +219,10 @@ func (s *Store) XChange(ctx context.Context, u User, id string, issue bool, secr
 	action := "xray.revoked_requested"
 	if issue {
 		var ready bool
-		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM xray_nodes WHERE applied>0 AND published)").Scan(&ready); e != nil {
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM xray_nodes WHERE applied>0
+ AND (published OR (transport='xhttp' AND applied=revision AND error='' AND
+ EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id
+ WHERE d.id=$1 AND u.id=$2 AND u.role='admin'))))`, id, u.ID).Scan(&ready); e != nil {
 			return e
 		}
 		if !ready {
@@ -188,10 +279,10 @@ func (s *Store) ArchivedXServers(ctx context.Context, u User) (map[string][]stri
 }
 
 type XWork struct {
-	ID, SNI  string
-	Revision int64
-	Key      []byte
-	Clients  []XDevice
+	ID, SNI, Transport, Domain string
+	Revision                   int64
+	Key                        []byte
+	Clients                    []XDevice
 }
 
 func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
@@ -200,7 +291,7 @@ func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
 		return w, e
 	}
 	defer tx.Rollback(ctx)
-	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity FROM xray_nodes WHERE revision>applied AND retry_at<=now() ORDER BY retry_at,server_id LIMIT 1`).Scan(&w.ID, &w.SNI, &w.Revision, &w.Key)
+	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity,transport,domain FROM xray_nodes WHERE revision>applied AND retry_at<=now() ORDER BY retry_at,server_id LIMIT 1`).Scan(&w.ID, &w.SNI, &w.Revision, &w.Key, &w.Transport, &w.Domain)
 	if e != nil {
 		return w, e
 	}
@@ -231,7 +322,7 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 	if failure != "" {
 		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET error=$3,retry_at=now()+interval '3 minutes' WHERE server_id=$1 AND revision=$2", w.ID, w.Revision, failure)
 	} else {
-		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET applied=GREATEST(applied,$2),sni=$3,error='' WHERE server_id=$1", w.ID, w.Revision, sni)
+		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET applied=GREATEST(applied,$2),sni=$3,error='' WHERE server_id=$1 AND domain=$4", w.ID, w.Revision, sni, w.Domain)
 		if e == nil {
 			e = announceXrayAvailability(ctx, tx, w.ID)
 		}
@@ -255,4 +346,21 @@ func (s *Store) XSecret(ctx context.Context, u User, id, hash string) (XDevice, 
 		e = ErrNotFound
 	}
 	return d, e
+}
+
+// XPreview deliberately excludes other users' devices, even for an administrator.
+// Node visibility, confirmation and device ownership are checked in one snapshot.
+func (s *Store) XPreview(ctx context.Context, u User, server, device string) (XNode, XDevice, error) {
+	var n XNode
+	var d XDevice
+	err := s.Pool.QueryRow(ctx, `SELECT n.server_id,s.name,n.transport,n.domain,n.short_id,x.device_id,x.secret
+ FROM xray_nodes n JOIN servers s ON s.id=n.server_id
+ JOIN xray_devices x ON x.device_id=$2 JOIN devices d ON d.id=x.device_id JOIN users u ON u.id=d.user_id
+ WHERE n.server_id=$1 AND s.deleted_at IS NULL AND n.transport='xhttp' AND NOT n.published
+ AND n.applied>0 AND n.applied=n.revision AND n.error='' AND n.applied>=x.revision
+ AND u.id=$3 AND u.role='admin' AND x.desired AND d.platform<>'gateway'`, server, device, u.ID).Scan(&n.ID, &n.Name, &n.Transport, &n.Domain, &n.Short, &d.ID, &d.Secret)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return n, d, err
 }

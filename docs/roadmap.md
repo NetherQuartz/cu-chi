@@ -85,3 +85,5 @@ Administrator server editing and retirement are implemented. The same VPS can ch
 Per-server AWG I1 presets, custom expressions, revisioned device update reminders and gateway reapplication are implemented. Operator-specific effectiveness and the lifetime of a public IP require field observation.
 
 Optional [VPS ingress protection](vps-hardening.md) is implemented for dedicated Ubuntu servers. Remaining field checks include a provider-managed VPS, boot persistence and unattended timer expiry. Hosting network ownership and IP reachability remain independent of the set of exposed services.
+
+Hosted XHTTP + TLS is an optional deployment mode for a new Xray node. An administrator can test a private device link before publication. DNS remains operator-managed. Family client acceptance, router Xray uplink support and automatic multi-provider failover are separate work.

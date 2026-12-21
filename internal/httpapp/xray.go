@@ -23,7 +23,11 @@ func (a *App) xrayRoutes(m *http.ServeMux) {
 			Applied int64  `json:"applied"`
 		}
 		ready := []service{}
+		previewAvailable := false
 		for _, n := range nodes {
+			if s.User.Role == "admin" && n.Transport == "xhttp" && !n.Published && n.Applied > 0 && n.Applied == n.Revision && n.Error == "" {
+				previewAvailable = true
+			}
 			if n.Published && n.Applied > 0 {
 				ready = append(ready, service{n.ID, n.Name, n.Applied})
 			}
@@ -36,7 +40,7 @@ func (a *App) xrayRoutes(m *http.ServeMux) {
 		if a.vpnError(w, e) {
 			return
 		}
-		jsonResponse(w, 200, map[string]any{"servers": ready, "devices": devices, "archived_servers": history})
+		jsonResponse(w, 200, map[string]any{"servers": ready, "devices": devices, "archived_servers": history, "preview_available": previewAvailable})
 	}))
 	m.HandleFunc("GET /api/admin/xray", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		n, e := a.db.XNodes(r.Context())
@@ -50,18 +54,39 @@ func (a *App) xrayRoutes(m *http.ServeMux) {
 			apiError(w, 404, "Сервер не найден")
 			return
 		}
-		options := struct {
-			Published bool `json:"published"`
-		}{Published: true}
+		options := store.XDeployment{Published: true}
 		if r.ContentLength != 0 && !decode(w, r, &options) {
 			return
 		}
+		options.Domain = strings.ToLower(strings.TrimSpace(options.Domain))
 		k := xray.Generate()
 		raw, _ := json.Marshal(k)
-		e := a.db.XDeploy(r.Context(), s.User, id, a.box.Seal(raw, "xray-server:"+id), k.Public, k.Short, options.Published)
+		e := a.db.XDeployConfigured(r.Context(), s.User, id, a.box.Seal(raw, "xray-server:"+id), k.Public, k.Short, options)
 		if !a.vpnError(w, e) {
 			w.WriteHeader(204)
 		}
+	}))
+	m.HandleFunc("GET /api/admin/servers/{id}/xray-preview/{device_id}", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
+		server, device := r.PathValue("id"), r.PathValue("device_id")
+		if !uuidRE.MatchString(server) || !uuidRE.MatchString(device) {
+			apiError(w, 404, "Профиль не найден")
+			return
+		}
+		n, d, e := a.db.XPreview(r.Context(), s.User, server, device)
+		if a.vpnError(w, e) {
+			return
+		}
+		raw, e := a.box.Open(d.Secret, "xray-device:"+d.ID)
+		if a.vpnError(w, e) {
+			return
+		}
+		defer clear(raw)
+		link := xrayDeviceLink(n, raw)
+		if r.URL.Query().Get("qr") == "1" {
+			a.xrayQR(w, link)
+			return
+		}
+		jsonResponse(w, 200, map[string]string{"link": link})
 	}))
 	m.HandleFunc("POST /api/admin/servers/{id}/xray-publication", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		id := r.PathValue("id")
@@ -119,12 +144,7 @@ func (a *App) xrayRoutes(m *http.ServeMux) {
 			return
 		}
 		if r.URL.Query().Get("qr") == "1" {
-			png, e := qrcode.Encode(sub, qrcode.Medium, 384)
-			if a.vpnError(w, e) {
-				return
-			}
-			w.Header().Set("Content-Type", "image/png")
-			w.Write(png)
+			a.xrayQR(w, sub)
 			return
 		}
 		jsonResponse(w, 200, map[string]any{"subscription": sub, "links": links})
@@ -165,8 +185,25 @@ func (a *App) xrayLinks(r *http.Request, d store.XDevice, seed []byte) ([]string
 	var links []string
 	for _, n := range nodes {
 		if n.Published && n.Applied >= d.Revision {
-			links = append(links, xray.Link(xray.ClientID(seed, n.ID), n.Host, n.SNI, n.Public, n.Short, n.Name))
+			links = append(links, xrayDeviceLink(n, seed))
 		}
 	}
 	return links, nil
+}
+
+func xrayDeviceLink(n store.XNode, seed []byte) string {
+	id := xray.ClientID(seed, n.ID)
+	if n.Transport == "xhttp" {
+		return xray.XHTTPLink(id, n.Domain, n.Short, n.Name)
+	}
+	return xray.Link(id, n.Host, n.SNI, n.Public, n.Short, n.Name)
+}
+
+func (a *App) xrayQR(w http.ResponseWriter, value string) {
+	png, err := qrcode.Encode(value, qrcode.Medium, 384)
+	if a.vpnError(w, err) {
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Write(png)
 }

@@ -69,8 +69,9 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 		return err
 	}
 	var method, endpoint string
+	var xhttp bool
 	var revision int64
-	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision)
+	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision,EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp') FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision, &xhttp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -79,6 +80,9 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 	}
 	if revision != v.EditRevision || (endpoint == "") != (v.Endpoint == "") {
 		return ErrServerChanged
+	}
+	if xhttp && !validXHTTPHost(v.Hostname, v.SSHPort) {
+		return ErrXrayHost
 	}
 	if encrypted == nil && v.AuthMethod != "saved_key" && method != v.AuthMethod {
 		return ErrConflict

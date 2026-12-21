@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+type siteRemote interface {
+	ApplyXHTTP(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string, bool) (string, error)
+}
 type xrayRemote interface {
 	ApplyXray(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string) (string, error)
 }
@@ -77,5 +80,16 @@ func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j store.XWork) (st
 		ids = append(ids, xray.ClientID(seed, j.ID))
 		clear(seed)
 	}
-	return r.ApplyXray(ctx, c, j.ID, j.Revision, k, j.SNI, ids, cryptobox.ID())
+	switch j.Transport {
+	case "xhttp":
+		site, ok := r.(siteRemote)
+		if !ok {
+			return "", errors.New("XHTTP deployment unavailable")
+		}
+		return site.ApplyXHTTP(ctx, c, j.ID, j.Revision, k, j.Domain, ids, cryptobox.ID(), j.SNI == "")
+	case "reality", "":
+		return r.ApplyXray(ctx, c, j.ID, j.Revision, k, j.SNI, ids, cryptobox.ID())
+	default:
+		return "", errors.New("unknown Xray transport")
+	}
 }

@@ -157,6 +157,16 @@ func (a *App) vpnError(w http.ResponseWriter, err error) bool {
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		apiError(w, 404, "Не найдено")
+	} else if errors.Is(err, store.ErrXrayHost) {
+		apiError(w, 400, "Для XHTTP укажите IPv4 в адресе SSH и освободите TCP-порт 443 для сайта.")
+	} else if errors.Is(err, store.ErrXrayConfig) {
+		apiError(w, 400, "Проверьте режим Xray и домен. Для XHTTP укажите имя сайта без схемы, порта и пути.")
+	} else if errors.Is(err, store.ErrXrayHidden) {
+		apiError(w, 400, "Сначала разверните XHTTP без публикации и проверьте подключение.")
+	} else if errors.Is(err, store.ErrXrayPending) {
+		apiError(w, 409, "Для публикации XHTTP дождитесь успешной проверки последнего изменения.")
+	} else if errors.Is(err, store.ErrXrayImmutable) {
+		apiError(w, 409, "Нельзя сменить режим Xray. Исправить домен можно только после ошибки первой установки до следующей попытки.")
 	} else if errors.Is(err, store.ErrGuarded) {
 		apiError(w, 409, "Измените порт SSH в настройках защиты VPS. Перед добавлением второго протокола отключите защиту и включите её снова после установки.")
 	} else if errors.Is(err, store.ErrGuardPort) {

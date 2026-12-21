@@ -1,5 +1,5 @@
 // Package xray renders the server, synthetic client, and device import link
-// from the same REALITY identity.
+// for REALITY and hosted XHTTP sites.
 package xray
 
 import (
@@ -52,13 +52,21 @@ func Configs(k Identity, sni, probe string, clients []string) ([]byte, []byte, e
 		return object{"network": "raw", "security": "reality", "realitySettings": reality}
 	}
 	inbound := object{"listen": "0.0.0.0", "port": 8443, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": transport(object{"target": net.JoinHostPort(sni, "443"), "serverNames": []string{sni}, "privateKey": k.Private, "shortIds": []string{k.Short}})}
-	server := object{"log": object{"loglevel": "warning", "access": "none"}, "inbounds": []object{inbound}, "outbounds": []object{{"protocol": "freedom", "settings": object{"domainStrategy": "UseIP"}}, {"tag": "deny", "protocol": "blackhole"}}, "routing": object{"domainStrategy": "IPOnDemand", "rules": []object{{"type": "field", "ip": []string{"geoip:private"}, "outboundTag": "deny"}}}}
+	server := serverConfig(inbound)
 	outbound := object{"protocol": "vless", "settings": object{"vnext": []object{{"address": "127.0.0.1", "port": 8443, "users": []object{{"id": probe, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": transport(object{"serverName": sni, "fingerprint": "chrome", "password": k.Public, "shortId": k.Short})}
-	client := object{"inbounds": []object{{"listen": "127.0.0.1", "port": 1080, "protocol": "socks"}}, "outbounds": []object{outbound}}
+	client := probeConfig(outbound)
 	a, e := json.Marshal(server)
 	if e != nil {
 		return nil, nil, e
 	}
 	b, e := json.Marshal(client)
 	return a, b, e
+}
+
+func serverConfig(inbound object) object {
+	return object{"log": object{"loglevel": "warning", "access": "none"}, "inbounds": []object{inbound}, "outbounds": []object{{"protocol": "freedom", "settings": object{"domainStrategy": "UseIP"}}, {"tag": "deny", "protocol": "blackhole"}}, "routing": object{"domainStrategy": "IPOnDemand", "rules": []object{{"type": "field", "ip": []string{"geoip:private"}, "outboundTag": "deny"}}}}
+}
+
+func probeConfig(outbound object) object {
+	return object{"inbounds": []object{{"listen": "127.0.0.1", "port": 1080, "protocol": "socks"}}, "outbounds": []object{outbound}}
 }

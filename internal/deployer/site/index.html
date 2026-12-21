@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Местное время и разница во времени между городами мира с учётом сезонного перевода часов.">
+<link rel="icon" href="data:,">
+<title>Мировое время</title>
+<style>
+:root {
+  --paper: #f8f5ed;
+  --ink: #302d28;
+  --quiet: #726a60;
+  --line: #ded8cb;
+  --accent: #b64320;
+  --face: #f3e7d2;
+  --sun: #dd782b;
+  --moon: #655988;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #191816;
+    --ink: #f5ecde;
+    --quiet: #b8afa0;
+    --line: #403c36;
+    --accent: #ff9871;
+    --face: #2f2922;
+    --sun: #ffc575;
+    --moon: #c1b6ed;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0 auto;
+  padding: 0 clamp(20px, 5vw, 64px);
+  max-width: 1140px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.45 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+header, h1, .local, .switch, .tools, .place, .city, .readout {
+  display: flex;
+  align-items: center;
+}
+header, .local, .tools, .city { justify-content: space-between }
+header { padding: 24px 0; border-bottom: 1px solid var(--line); gap: 8px }
+h1, h2, p { margin: 0; font-weight: 500 }
+h1 { gap: 10px; font-size: clamp(17px, 2.4vw, 22px); letter-spacing: -.04em }
+h1 svg, .dot, #seconds { color: var(--accent) }
+button, select { font: inherit; color: inherit; cursor: pointer }
+button { border: 0; background: transparent }
+button:focus-visible, .add:focus-within { outline: 2px solid var(--accent); outline-offset: 3px }
+.switch { border: 1px solid var(--line); padding: 3px; border-radius: 30px }
+.switch button { font-size: 13px; font-weight: 550; padding: 7px 13px; border-radius: 24px }
+.switch [aria-pressed=true] { color: var(--paper); background: var(--ink) }
+.local { gap: 10px; padding: 38px 4% 42px 0 }
+.local h2, .tools h2 { font-size: clamp(17px, 2.1vw, 21px); letter-spacing: -.025em }
+.dot { display: inline-block; vertical-align: .13em; width: .43em; height: .43em; border-radius: 50%; background: currentColor; margin-right: .5em }
+.readout { align-items: baseline; font-size: clamp(76px, 12vw, 144px); line-height: 1.15; letter-spacing: -.05em; margin: 5px 0 12px; font-weight: 450 }
+#seconds { font-size: .38em; letter-spacing: -.045em; margin-left: .25em }
+#period { font-size: .19em; letter-spacing: 0; margin-left: .45em }
+#date, .offset, .relative, footer { color: var(--quiet); font-weight: 400 }
+#date { font-size: clamp(14px, 1.9vw, 18px) }
+#dial { width: min(27%, 225px); flex-shrink: 0; color: var(--ink) }
+.tools { border-block: 1px solid var(--line); padding: 18px 0; gap: 10px }
+.add { position: relative; font-size: 14px; color: var(--accent); font-weight: 550; padding: 8px 0; white-space: nowrap }
+.add select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.add:hover, .remove:hover { color: var(--ink) }
+#cities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 6%; margin: 0; padding: 0; list-style: none }
+.city { border-bottom: 1px solid var(--line); padding: 23px 0; gap: 10px }
+.place { gap: 13px; flex: 1 }
+.place svg { flex: 0 0 25px; width: 25px; height: 25px }
+.city-name { font-size: 18px; font-weight: 550; letter-spacing: -.025em }
+.offset, .relative { font-size: 13px; margin-top: 2px }
+.time { text-align: right; white-space: nowrap }
+.time time { font-size: 24px; line-height: 1.15; letter-spacing: -.04em }
+.remove { padding: 8px; margin-right: -6px; font-size: 20px; font-weight: 350; color: var(--quiet); line-height: 1 }
+footer { font-size: 13px; padding: 22px 0 35px }
+@media (max-width: 800px) {
+  #cities { grid-template-columns: 1fr }
+  .city { padding: 18px 0 }
+  .local { padding-right: 1% }
+}
+@media (max-width: 540px) {
+  header { padding: 18px 0 }
+  h1 { gap: 7px }
+  .switch button { padding: 6px 10px }
+  .local { padding: 32px 0 }
+  #dial { width: 24% }
+  .readout { font-size: 15vw }
+  #date { max-width: 50vw }
+  .tools { padding: 12px 0 }
+  .place, .city { gap: 8px }
+  .place svg { flex-basis: 21px }
+  .city-name { font-size: 16px }
+  .time time { font-size: 21px }
+  .remove { margin-right: -8px }
+}
+@media (max-width: 365px) {
+  .switch button { padding-inline: 8px }
+  h1 svg { display: none }
+  .add, .relative, .offset { font-size: 12px }
+  .place svg { display: none }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <svg aria-hidden="true" width="31" height="31" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7">
+      <g transform="rotate(-23 16 16)">
+        <circle cx="16" cy="16" r="13.8"/>
+        <ellipse cx="16" cy="16" rx="6.8" ry="13.8"/>
+        <path d="M2 16h28M4 9q12 4 24 0M4 23q12-4 24 0"/>
+      </g>
+    </svg>
+    Мировое время
+  </h1>
+  <div class="switch" role="group" aria-label="Формат времени">
+    <button aria-pressed="true" id="h24">24 ч</button>
+    <button aria-pressed="false" id="h12">12 ч</button>
+  </div>
+</header>
+<main>
+  <noscript>Чтобы увидеть текущее время, включите JavaScript в браузере.</noscript>
+  <section class="local" aria-labelledby="local-title">
+    <div>
+      <h2 id="local-title"><span class="dot"></span>Ваше время</h2>
+      <div class="readout" role="timer"><span id="hours"></span><span id="seconds"></span><span id="period"></span></div>
+      <p id="date"></p>
+    </div>
+    <svg aria-hidden="true" id="dial" viewBox="-110 -110 220 220">
+      <circle r="109" fill="var(--face)" />
+      <g id="ticks" stroke="currentColor"></g>
+      <g stroke="currentColor" stroke-linecap="round">
+        <path id="hour-hand" d="M0 5V-48" stroke-width="7"/>
+        <path id="minute-hand" d="M0 5V-75" stroke-width="4"/>
+        <path id="second-hand" d="M0 18V-85" stroke="var(--accent)" stroke-width="1.8"/>
+      </g>
+      <circle r="5" fill="var(--accent)"/>
+      <circle r="1.8" fill="var(--paper)"/>
+    </svg>
+  </section>
+  <section aria-labelledby="world-title">
+    <div class="tools">
+      <h2 id="world-title">Другие города</h2>
+      <label class="add">＋ Добавить город<select id="choose" aria-label="Добавить город"></select></label>
+    </div>
+    <ul id="cities"></ul>
+  </section>
+</main>
+<footer>Время по часам устройства. Разница с вашим временем учитывает сезонный перевод часов.</footer>
+<template id="row">
+  <li class="city">
+    <div class="place">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="var(--sun)"><circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4.2 4.2l1.5 1.5m12.6 12.6 1.5 1.5m0-15.6-1.5 1.5M5.7 18.3l-1.5 1.5"/></g>
+        <path stroke="var(--moon)" d="M21 12.5A9 9 0 0 1 11.5 3A9 9 0 1 0 21 12.5Z"/>
+      </svg>
+      <div><p class="city-name"></p><p class="offset"></p></div>
+    </div>
+    <div class="time"><time></time><p class="relative"></p></div>
+    <button class="remove">×</button>
+  </li>
+</template>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const zones = {
+  'Алматы':'Asia/Almaty', 'Амстердам':'Europe/Amsterdam', 'Афины':'Europe/Athens',
+  'Бангкок':'Asia/Bangkok', 'Берлин':'Europe/Berlin', 'Буэнос-Айрес':'America/Argentina/Buenos_Aires',
+  'Ванкувер':'America/Vancouver', 'Варшава':'Europe/Warsaw', 'Владивосток':'Asia/Vladivostok',
+  'Гонконг':'Asia/Hong_Kong', 'Дели':'Asia/Kolkata', 'Дубай':'Asia/Dubai',
+  'Екатеринбург':'Asia/Yekaterinburg', 'Ереван':'Asia/Yerevan', 'Каир':'Africa/Cairo',
+  'Катманду':'Asia/Kathmandu', 'Кейптаун':'Africa/Johannesburg', 'Лиссабон':'Europe/Lisbon',
+  'Лондон':'Europe/London', 'Лос-Анджелес':'America/Los_Angeles', 'Мадрид':'Europe/Madrid',
+  'Мехико':'America/Mexico_City', 'Москва':'Europe/Moscow', 'Нью-Йорк':'America/New_York',
+  'Окленд':'Pacific/Auckland', 'Париж':'Europe/Paris', 'Пекин':'Asia/Shanghai',
+  'Рим':'Europe/Rome', 'Сан-Паулу':'America/Sao_Paulo', 'Сеул':'Asia/Seoul',
+  'Сидней':'Australia/Sydney', 'Сингапур':'Asia/Singapore', 'Стамбул':'Europe/Istanbul',
+  'Ташкент':'Asia/Tashkent', 'Тбилиси':'Asia/Tbilisi', 'Токио':'Asia/Tokyo',
+  'Торонто':'America/Toronto', 'Хельсинки':'Europe/Helsinki', 'Чикаго':'America/Chicago'
+};
+const cities = new Map();
+const choose = byId('choose');
+const localDate = new Intl.DateTimeFormat('ru-RU', {weekday:'long', day:'numeric', month:'long'});
+let twelve = false;
+let lastMinute;
+const two = n => String(n).padStart(2, '0');
+const clock = (h,m) => clock24(twelve ? h % 12 || 12 : h, m);
+const period = h => twelve ? (h < 12 ? ' AM' : ' PM') : '';
+
+for (let i = 0; i < 60; i++) {
+  const mark = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  mark.setAttribute('d', i % 5 ? 'M0 -98v4' : 'M0 -98v10');
+  mark.setAttribute('transform', 'rotate(' + i * 6 + ')');
+  mark.setAttribute('stroke-width', i % 5 ? '1' : '2.5');
+  mark.setAttribute('opacity', i % 5 ? '.45' : '1');
+  byId('ticks').append(mark);
+}
+function options() {
+  choose.replaceChildren(new Option('Выберите город',''));
+  for (const name of Object.keys(zones)) {
+    if (!cities.has(name)) choose.add(new Option(name,name));
+  }
+  choose.parentElement.hidden = choose.length === 1;
+}
+function addCity(name) {
+  const zone = new Intl.DateTimeFormat('en-GB', {
+    timeZone:zones[name], hourCycle:'h23', year:'numeric', month:'numeric',
+    day:'numeric', hour:'numeric', minute:'numeric'
+  });
+  const row = byId('row').content.firstElementChild.cloneNode(true);
+  row.querySelector('.city-name').textContent = name;
+  const remove = row.querySelector('button');
+  remove.setAttribute('aria-label','Убрать город ' + name);
+  remove.onclick = () => {
+    row.remove();
+    cities.delete(name);
+    options();
+    choose.focus();
+  };
+  byId('cities').append(row);
+  cities.set(name, {zone,row});
+}
+function difference(minutes) {
+  const d = Math.abs(minutes);
+  if (!d) return 'Как у вас';
+  const parts = [];
+  if (d >= 60) parts.push(Math.floor(d / 60) + ' ч');
+  if (d % 60) parts.push(d % 60 + ' мин');
+  return (minutes < 0 ? '−' : '+') + parts.join(' ');
+}
+function update(force) {
+  const now = new Date();
+  const h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
+  byId('seconds').textContent = two(s);
+  byId('second-hand').setAttribute('transform', 'rotate(' + s * 6 + ')');
+  if (!force && lastMinute === Math.floor(+now / 60000)) return;
+  lastMinute = Math.floor(+now / 60000);
+  byId('hour-hand').setAttribute('transform', 'rotate(' + (h * 30 + m / 2) + ')');
+  byId('minute-hand').setAttribute('transform', 'rotate(' + m * 6 + ')');
+  byId('hours').textContent = clock(h,m);
+  byId('period').textContent = period(h);
+  const date = localDate.format(now);
+  byId('date').textContent = date[0].toUpperCase() + date.slice(1);
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  for (const {zone,row} of cities.values()) {
+    const t = Object.fromEntries(zone.formatToParts(now).map(p => [p.type, Number(p.value)]));
+    const days = (Date.UTC(t.year, t.month - 1, t.day) - today) / 86400000;
+    const delta = days * 1440 + (t.hour - h) * 60 + t.minute - m;
+    const time = row.querySelector('time');
+    time.dateTime = clock24(t.hour,t.minute);
+    time.textContent = clock(t.hour,t.minute) + period(t.hour);
+    row.querySelector('.offset').textContent = difference(delta);
+    row.querySelector('.relative').textContent = ['Позавчера','Вчера','Сегодня','Завтра','Послезавтра'][days+2];
+    const day = t.hour >= 6 && t.hour < 18;
+    row.querySelector('svg g').style.display = day ? '' : 'none';
+    row.querySelector('svg > path').style.display = day ? 'none' : '';
+  }
+}
+function clock24(h,m) { return two(h) + ':' + two(m) }
+choose.onchange = () => {
+  if (!choose.value) return;
+  addCity(choose.value);
+  options();
+  update(true);
+  byId('cities').lastElementChild.scrollIntoView({block:'nearest'});
+};
+for (const id of ['h12','h24']) {
+  byId(id).onclick = () => {
+    twelve = id === 'h12';
+    byId('h12').setAttribute('aria-pressed', String(twelve));
+    byId('h24').setAttribute('aria-pressed', String(!twelve));
+    update(true);
+  };
+}
+for (const city of ['Лондон','Москва','Нью-Йорк','Дубай','Токио','Сидней']) addCity(city);
+options();
+update(true);
+setInterval(() => { if (!document.hidden) update(false) }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) update(true) });
+</script>
+</body>
+</html>

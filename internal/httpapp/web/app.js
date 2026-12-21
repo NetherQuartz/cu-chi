@@ -128,7 +128,9 @@ async function loadServers() {
    continue;
   }
   const names={new:'Не развёрнут',checked:'SSH проверен',deploying:'Разворачивается',ready:'Развёрнут'};
-  top.append(node('h3','',server.name),node('span','badge',server.is_default?'Основной сервер':(names[server.vpn_state]||server.vpn_state)));
+  const xrayOnly=!server.endpoint&&state.xrayNodes.find(n=>n.id===server.id);
+  const status=xrayOnly?(xrayOnly.error?'Ошибка Xray':xrayOnly.applied===xrayOnly.revision?'Xray готов':'Настройка Xray'):names[server.vpn_state]||server.vpn_state;
+  top.append(node('h3','',server.name),node('span','badge',server.is_default?'Основной сервер':status));
   card.append(top,node('p','server-address',`${server.ssh_user}@${server.hostname}:${server.ssh_port}`));
   card.append(node('p','small muted',server.ssh_auth_method==='password'?'Вход по паролю':server.ssh_auth_method==='saved_key'?`SSH-ключ: ${state.sshKeys.find(k=>k.id===server.ssh_key_id)?.name||'Сохранённый'}`:'Отдельный SSH-ключ'));
   card.append(node('p','small muted',server.host_key_policy==='tofu'?'Ключ хоста запомнен при первом подключении':'Ключ хоста указан вручную'));
@@ -147,7 +149,7 @@ async function loadServers() {
   card.append(egressControl(server,busy));
   const controls=node('div','card-actions');
   const check=node('button','button secondary','Проверить SSH');check.disabled=busy;check.addEventListener('click',()=>serverAction(server.id,'check'));controls.append(check);
-  const deploy=node('button','button secondary',server.vpn_state==='ready'?'Повторить применение':'Развернуть');
+  const deploy=node('button','button secondary',server.vpn_state==='ready'?'Повторить применение':xrayOnly?'Развернуть AWG':'Развернуть');
   deploy.disabled=busy||hardeningPending(server)||(server.hardening_enabled&&!server.endpoint);
   deploy.addEventListener('click',()=>{
    state.deploying=server.id;const form=$('#deploy-form');form.elements.endpoint.value=server.endpoint||server.hostname;form.elements.port.value=server.vpn_port||51820;form.elements.endpoint.readOnly=!!server.endpoint;form.elements.port.readOnly=!!server.endpoint;openDialog('deploy');
@@ -237,6 +239,9 @@ function openServerForm(server=null){
  fields.endpoint.disabled=!server?.endpoint;
  fields.endpoint.required=!!server?.endpoint;
  $('#server-edit-help').hidden=!server;
+ const site=server&&state.xrayNodes?.find(n=>n.id===server.id&&n.transport==='xhttp');
+ $('#server-site-help').hidden=!site;
+ if(site)$('#server-site-help').textContent=`Для XHTTP укажите IPv4 сервера. При смене адреса обновите A-запись домена ${site.domain}. Сам домен останется прежним.`;
  fields.ssh_port.readOnly=!!server&&(server.hardening_enabled||hardeningPending(server));
  $('#server-port-help').hidden=!fields.ssh_port.readOnly;
  if(server){
