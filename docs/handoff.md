@@ -1,6 +1,6 @@
 # Session handoff
 
-Last updated: 2026-11-20. This file intentionally contains no private infrastructure details or credentials.
+Last updated 2026-12-22. This file intentionally contains no private infrastructure details or credentials.
 
 ## Owner decisions
 
@@ -345,4 +345,14 @@ The application and runtime builders now use Go 1.26.12, with go-jose v4.1.6 for
 
 The server card supports a separate XHTTP + TLS site on a new Xray node. Migration 020 preserves REALITY as the default. DNS must point directly to the new VPS. The first deployment is hidden. For a test use the private link or QR for the administrator's own device. Only explicit publication distributes the node and announces availability. No public project files should contain a real domain, IP, device credential or subscription URL. See [the deployment procedure](xray.md).
 
-Local PostgreSQL 17 race tests, vet, govulncheck, shell syntax, browser activity and Chromium fixture checks passed. The pinned Xray and Caddy images passed an isolated TLS deployment using a temporary local CA, HTTPS document verification, a real HTTPS request through XHTTP, a client update without a site restart and rollback of a deliberately broken client. The clock page was checked at mobile and desktop widths with local time-zone changes and no external assets. The next steps are the image rollout, public ACME and external client acceptance. Never infer long-term availability from a deployment probe.
+Local PostgreSQL 17 race tests, vet, govulncheck, shell syntax, browser activity and Chromium fixture checks passed. The pinned Xray and Caddy images passed an isolated TLS deployment using a temporary local CA, HTTPS document verification, a real HTTPS request through XHTTP, a client update without a site restart and rollback of a deliberately broken client. The clock page was checked at mobile and desktop widths with local time-zone changes and no external assets.
+
+### Private trial, 2026-12-22
+
+The NAS rollout and public ACME issuance passed on `dbff1ae`. Portal readiness, the pinned SSH login from the NAS after ingress protection, and the public site over TLS 1.3 and HTTP/2 were verified. The served page matched the bundled file. Both private device QR codes decoded to their corresponding individual links. No publication or subscription change was made during the trial.
+
+- Use a direct network for acceptance. A router VPN invalidated the first baseline. After it was removed for the test device, we verified the original exit before and after each Android run. With v2rayNG 2.4.0 using the standard XHTTP profile, two separate VPN connections each passed eight HTTPS requests through Android's system VPN. Two independent services reported the intended exit. Browser Dialer was off.
+- The desktop device link passed six HTTPS requests using the pinned Xray core in a temporary container. Its TCP connections to the site used the phone's direct Wi-Fi path over USB with the phone VPN stopped. This verifies the desktop profile and core. Native macOS client import and the Mac's own direct network remain untested.
+- A future check can cover native clients on other platforms and a separate mobile network when available. Keep the trial private until the owner chooses to publish. A successful connection does not establish long-term reachability.
+
+The [stable XHTTP name idea](roadmap.md#stable-xhttp-names-across-vps-replacements-deferred) is deferred. No client or subscription behavior has changed.

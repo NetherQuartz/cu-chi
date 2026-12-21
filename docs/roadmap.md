@@ -84,6 +84,14 @@ Administrator server editing and retirement are implemented. The same VPS can ch
 
 Per-server AWG I1 presets, custom expressions, revisioned device update reminders and gateway reapplication are implemented. Operator-specific effectiveness and the lifetime of a public IP require field observation.
 
-Optional [VPS ingress protection](vps-hardening.md) is implemented for dedicated Ubuntu servers. Remaining field checks include a provider-managed VPS, boot persistence and unattended timer expiry. Hosting network ownership and IP reachability remain independent of the set of exposed services.
+Optional [VPS ingress protection](vps-hardening.md) is implemented for dedicated Ubuntu servers. A hosted VPS passed SSH port migration, source restriction and external HTTPS checks. Boot persistence and unattended timer expiry remain to be tested on a disposable VPS. Hosting network ownership and IP reachability remain independent of the set of exposed services.
 
-Hosted XHTTP + TLS is an optional deployment mode for a new Xray node. An administrator can test a private device link before publication. DNS remains operator-managed. Family client acceptance, router Xray uplink support and automatic multi-provider failover are separate work.
+Hosted XHTTP + TLS is an optional deployment mode for a new Xray node. An administrator can test a private device link before publication. DNS remains operator-managed. The private preview passed a direct Wi-Fi test with v2rayNG on Android. Native desktop and iOS acceptance, router Xray uplink support and automatic multi-provider failover are separate work.
+
+## Stable XHTTP names across VPS replacements (deferred)
+
+Consider a persistent display name for each logical XHTTP connection in a device subscription. Keep the actual VPS name in inventory and history. During a replacement, switch the subscription entry only when its successor is ready. Avoid an intermediate refresh that removes the name or lists two entries with the same name. Keep device identities and server-specific credentials separate.
+
+The Android use case is a one-time manual choice of WebView in Exclave. Version 0.17.85 [matches entries by display name within a subscription](https://github.com/ExclaveNetwork/Exclave/blob/0.17.85/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt#L183-L209) and [copies the browser forwarding preference](https://github.com/ExclaveNetwork/Exclave/blob/0.17.85/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/StandardV2RayBean.java#L610-L623). This is a source review only. The [client documentation](https://github.com/ExclaveNetwork/Exclave/wiki/Configuration#xhttp) describes the feature as experimental. A stable name cannot enable Browser Dialer on first import. No equivalent cross-platform subscription setting has been verified.
+
+Before implementing, test an unchanged refresh, a replacement, and a rollback on a spare device. Check whether the setting survives, the correct server receives traffic and the connection recovers after a network change. Keep the ordinary subscription usable without Browser Dialer.
