@@ -62,6 +62,12 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 	if err = lockServerEdit(ctx, tx, v.ID); err != nil {
 		return err
 	}
+	if err = checkGuardChange(ctx, tx, v.ID, v.SSHPort); err != nil {
+		return err
+	}
+	if err = checkGuardAddress(ctx, tx, v); err != nil {
+		return err
+	}
 	var method, endpoint string
 	var revision int64
 	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision)
@@ -98,6 +104,9 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 	if err = lockServerEdit(ctx, tx, id); err != nil {
 		return err
 	}
+	if err = checkGuardChange(ctx, tx, id, 0); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE servers SET deleted_at=now(),vpn_state='deleted',ssh_key_id=NULL,encrypted_private_key=NULL,
  encrypted_vpn_settings=NULL,encrypted_warp_config=NULL,vpn_error='' WHERE id=$1 AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -107,6 +116,7 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 		return ErrNotFound
 	}
 	for _, stmt := range []string{
+		"DELETE FROM server_hardening WHERE server_id=$1",
 		"UPDATE vpn_preferences SET default_server_id=NULL WHERE default_server_id=$1",
 		"UPDATE jobs SET status='cancelled',stage='cancelled',run_token=NULL,finished_at=now() WHERE server_id=$1 AND status IN ('queued','running')",
 		`UPDATE gateways g SET state=CASE WHEN applied_profile_id IS NULL THEN 'new' ELSE 'ready' END,

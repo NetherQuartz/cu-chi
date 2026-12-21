@@ -46,6 +46,9 @@ func (s *Store) XDeploy(ctx context.Context, u User, id string, key []byte, pub,
 		return e
 	}
 	defer tx.Rollback(ctx)
+	if e = checkGuardProtocol(ctx, tx, id, true); e != nil {
+		return e
+	}
 	tag, e := tx.Exec(ctx, `INSERT INTO xray_nodes(server_id,identity,public_key,short_id,published) SELECT id,$2,$3,$4,$5 FROM servers WHERE id=$1 AND deleted_at IS NULL ON CONFLICT(server_id) DO UPDATE SET revision=nextval('xray_revision'),retry_at=now(),error=''`, id, key, pub, short, published)
 	if e != nil {
 		return e

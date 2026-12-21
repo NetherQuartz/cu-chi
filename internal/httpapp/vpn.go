@@ -157,6 +157,10 @@ func (a *App) vpnError(w http.ResponseWriter, err error) bool {
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		apiError(w, 404, "Не найдено")
+	} else if errors.Is(err, store.ErrGuarded) {
+		apiError(w, 409, "Измените порт SSH в настройках защиты VPS. Перед добавлением второго протокола отключите защиту и включите её снова после установки.")
+	} else if errors.Is(err, store.ErrGuardPort) {
+		apiError(w, 400, "Проверьте порт SSH. Укажите текущий, исходный или свободный порт от 1024 до 65535. Порт 443 зарезервирован.")
 	} else if errors.Is(err, store.ErrServerChanged) {
 		apiError(w, 409, "Параметры сервера изменились. Откройте форму заново.")
 	} else if errors.Is(err, store.ErrServerBusy) {

@@ -97,6 +97,9 @@ func (s *Store) QueueServer(ctx context.Context, u User, id, kind, endpoint stri
 		return "", err
 	}
 	if kind == "deploy" {
+		if err = checkGuardProtocol(ctx, tx, id, false); err != nil {
+			return "", err
+		}
 		if initialized && (oldEndpoint != endpoint || oldPort != port) {
 			return "", ErrConflict
 		}

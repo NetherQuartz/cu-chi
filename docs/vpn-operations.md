@@ -49,7 +49,7 @@ QR and configuration files contain private keys. Downloads are authenticated, ow
 
 - [Official AmneziaWG Go source](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20260828): `b5928efb6ca19f0153958460c3d141f04abc5c2e`.
 - [Official AmneziaWG tools source](https://github.com/amnezia-vpn/amneziawg-tools/tree/v3.1.20260812): `ee0f0a9aa34ff0a0da4b3433b9512781cfe02843`.
-- `deploy/awg/Dockerfile` verifies source commits, builds with Go 1.26.11, scans reachable Go dependencies and includes upstream licenses. Tools accept `RandomTrailers = 1`.
+- `deploy/awg/Dockerfile` verifies source commits, builds with Go 1.26.12, scans reachable Go dependencies and includes upstream licenses. Tools accept `RandomTrailers = 1`.
 - CI builds/tests/publishes `ghcr.io/netherquartz/cu-chi-awg:sha-<commit>` for amd64. The portal is then built for amd64/arm64 with that runtime's immutable digest embedded. Both packages must permit anonymous pulls. No build or GitHub token is needed on the NAS/VPS.
 - `CUCHI_AWG_IMAGE` is an optional development/operator override restricted to this package with a SHA-256 digest. An ordinary local build has no default runtime and rejects deploy requests until one is provided. Published application images include it.
 - Updating the NAS image updates the runtime selected by subsequent jobs. Existing VPS containers keep their current image until a reconciliation/deploy runs; that job may recreate the managed container if its image digest differs. Schedule updates accordingly.

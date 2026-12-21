@@ -83,3 +83,5 @@ Xray VLESS/Vision + REALITY with automatic target selection, per-device subscrip
 Administrator server editing and retirement are implemented. The same VPS can change address or login credentials, and retired servers keep labelled history. Automatic provider-side decommissioning and timed profile overlap remain outside this feature.
 
 Per-server AWG I1 presets, custom expressions, revisioned device update reminders and gateway reapplication are implemented. Operator-specific effectiveness and the lifetime of a public IP require field observation.
+
+Optional [VPS ingress protection](vps-hardening.md) is implemented for dedicated Ubuntu servers. Remaining field checks include a provider-managed VPS, boot persistence and unattended timer expiry. Hosting network ownership and IP reachability remain independent of the set of exposed services.

@@ -72,6 +72,12 @@ func (w *Worker) lead(ctx context.Context) {
 		}
 		j, err := w.DB.Claim(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if err := w.HardenNext(ctx); err == nil {
+				continue
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				slog.Warn("VPS protection queue unavailable")
+				return
+			}
 			if w.xrayNext(ctx) || w.gatewayNext(ctx) {
 				continue
 			}

@@ -142,11 +142,14 @@ async function loadServers() {
    if(cleanupPending){const details=node('details','profile-cleanup');details.append(node('summary','','Старый сервер: отзыв ключей пока не подтверждён'),node('p','small muted','Это не препятствует выпуску профилей на новом основном сервере. Старые ключи пока считаются неотозванными.'),node('p','small muted',server.vpn_error));card.append(details);}
    else card.append(node('p','form-error',egressError(server.vpn_error)));
   }
+  renderHardening(card,server,busy);
   renderXrayServer(card,server);
   card.append(egressControl(server,busy));
   const controls=node('div','card-actions');
   const check=node('button','button secondary','Проверить SSH');check.disabled=busy;check.addEventListener('click',()=>serverAction(server.id,'check'));controls.append(check);
-  const deploy=node('button','button secondary',server.vpn_state==='ready'?'Повторить применение':'Развернуть');deploy.disabled=busy;deploy.addEventListener('click',()=>{
+  const deploy=node('button','button secondary',server.vpn_state==='ready'?'Повторить применение':'Развернуть');
+  deploy.disabled=busy||hardeningPending(server)||(server.hardening_enabled&&!server.endpoint);
+  deploy.addEventListener('click',()=>{
    state.deploying=server.id;const form=$('#deploy-form');form.elements.endpoint.value=server.endpoint||server.hostname;form.elements.port.value=server.vpn_port||51820;form.elements.endpoint.readOnly=!!server.endpoint;form.elements.port.readOnly=!!server.endpoint;openDialog('deploy');
   });controls.append(deploy);
   if(server.vpn_state==='ready'&&!server.is_default){const main=node('button','button primary','Сделать основным');main.addEventListener('click',()=>serverAction(server.id,'default'));controls.append(main);}
@@ -154,6 +157,7 @@ async function loadServers() {
   edit.addEventListener('click',()=>openServerForm(server));
   const remove=node('button','button secondary','Удалить сервер');
   remove.addEventListener('click',()=>deleteServer(server));
+  edit.disabled=remove.disabled=hardeningPending(server);
   const signature=node('button','button secondary','Маскировка AWG');
   signature.addEventListener('click',()=>openSignature(server));
   controls.append(edit,signature,maintenanceButton(server),remove);card.append(locationLabel(server),node('p','small',healthLabel(server.id)),node('p','small muted','Проверка с VPS: туннель, DNS и HTTPS. Доступ из сети устройства не проверяется.'),controls,serverMonitoring(server));container.append(card);
@@ -233,6 +237,8 @@ function openServerForm(server=null){
  fields.endpoint.disabled=!server?.endpoint;
  fields.endpoint.required=!!server?.endpoint;
  $('#server-edit-help').hidden=!server;
+ fields.ssh_port.readOnly=!!server&&(server.hardening_enabled||hardeningPending(server));
+ $('#server-port-help').hidden=!fields.ssh_port.readOnly;
  if(server){
   for(const key of ['name','hostname','ssh_port','ssh_user','country_code','city','ssh_auth_method','ssh_key_id','endpoint']){
    fields[key].value=server[key]??'';
@@ -244,7 +250,8 @@ function openServerForm(server=null){
 }
 async function deleteServer(server){
  const warning=server.is_default?' Для выпуска новых профилей AWG потребуется выбрать другой основной сервер.':'';
- if(!confirm(`Удалить «${server.name}» из Củ Chi? Имя и история сохранятся. Панель прекратит управление VPS. Запущенный на нём VPN и импортированные ключи могут продолжить работать.${warning}`))return;
+ const guard=server.hardening_enabled?` Правила защиты на VPS останутся в силе. Сохраните порт SSH ${server.ssh_port}${server.hardening_source?' и разрешённый IP '+server.hardening_source:''}.`:'';
+ if(!confirm(`Удалить «${server.name}» из Củ Chi? Имя и история сохранятся. Панель прекратит управление VPS. Запущенный на нём VPN и импортированные ключи могут продолжить работать.${guard}${warning}`))return;
  try{
   await api(`/api/admin/servers/${server.id}`,{method:'DELETE'});
   await loadServers();

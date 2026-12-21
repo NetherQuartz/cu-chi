@@ -22,9 +22,13 @@ function renderXrayServer(card,server) {
   await loadServers();
  };
  const deploy=xrayButton(n?'Повторить применение Xray':'Развернуть Xray',()=>apply(true));
- deploy.disabled=!!n&&n.applied<n.revision&&!n.error;
+ deploy.disabled=hardeningPending(server)||(!n&&server.hardening_enabled)||(!!n&&n.applied<n.revision&&!n.error);
  box.append(deploy);
- if(!n)box.append(xrayButton('Развернуть без публикации',()=>apply(false)));
+ if(!n){
+  const hidden=xrayButton('Развернуть без публикации',()=>apply(false));
+  hidden.disabled=deploy.disabled;
+  box.append(hidden);
+ }
  if(n)box.append(xrayButton(n.published?'Скрыть из подписок':'Добавить в подписки',async()=>{
   await api(`/api/admin/servers/${server.id}/xray-publication`,{method:'POST',body:JSON.stringify({published:!n.published})});await loadServers();
  }));

@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
 RUN apk add --no-cache git build-base linux-headers
 WORKDIR /src
 RUN git init go && cd go && git remote add origin https://github.com/amnezia-vpn/amneziawg-go.git && git fetch --depth 1 origin tag v3.1.20260828 && git checkout --detach v3.1.20260828 && test "$(git rev-parse HEAD)" = b5928efb6ca19f0153958460c3d141f04abc5c2e && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 . && CGO_ENABLED=0 GOFLAGS=-trimpath make && mkdir -p /out && cp amneziawg-go /out/
 RUN git init tools && cd tools && git remote add origin https://github.com/amnezia-vpn/amneziawg-tools.git && git fetch --depth 1 origin ee0f0a9aa34ff0a0da4b3433b9512781cfe02843 && git checkout --detach FETCH_HEAD && make -C src && cp src/wg /out/awg
 
 # wgcf dependencies are patched for GO-2026-6888 and GO-2026-6865.
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS warp-build
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS warp-build
 RUN apk add --no-cache git
 WORKDIR /src
 RUN git init wgcf && cd wgcf && git remote add origin https://github.com/ViRb3/wgcf.git && git fetch --depth 1 origin de6bba7147dc965a1b8e4de113a709750697ccea && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = de6bba7147dc965a1b8e4de113a709750697ccea && go get github.com/andybalholm/brotli@v1.2.7 github.com/klauspost/compress@v1.20.2 && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 . && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /wgcf .
@@ -25,7 +25,7 @@ COPY deploy/awg/entrypoint.sh /usr/local/bin/cuchi-awg
 COPY deploy/awg/probe.sh /usr/local/bin/cuchi-probe
 ENTRYPOINT ["/usr/local/bin/cuchi-awg"]
 
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS gateway-build
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS gateway-build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY internal/awg/config.go internal/awg/signature.go internal/awg/amnezia-i1-v1.txt ./internal/awg/

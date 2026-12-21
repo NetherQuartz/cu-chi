@@ -41,6 +41,14 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: Verify VPS ingress, Docker port filtering and SSH rollback
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nftables iproute2
+          sed -n '/^# Managed by Cu Chi guard v1$/,/^UNIT$/p' internal/deployer/hardening.sh | sed '$d' > "$RUNNER_TEMP/cu-chi-guard.service"
+          systemd-analyze verify "$RUNNER_TEMP/cu-chi-guard.service"
+          sudo bash internal/deployer/hardening-firewall-test.sh
+          bash tests/guard/run.sh
       - name: Verify automatic REALITY deployment and VLESS traffic
         run: XRAY_DEPLOY_TEST=true go test -v -count=1 ./internal/deployer -run TestXrayDeployment
       - run: go build ./cmd/cuchi

@@ -8,6 +8,7 @@ Self-hosted family VPN management with Synology SSO, individual device profiles 
 
 - Synology OIDC login with group-based administrator and user roles.
 - User-scoped device inventory; administrators can see all devices.
+- [Optional VPS firewall and verified SSH port changes](docs/vps-hardening.md) with a per-server management IP restriction and rollback.
 - Administrator-only VPS inventory with encrypted passwords/private keys, reusable SSH keys and pinned host fingerprints (automatic first-use pinning or a manually verified pin).
 - Semi-automatic Ubuntu 24.04 / 26.04 LTS amd64 deployment, durable retries and main-server selection.
 - Administrator-managed LAN gateway VM with password/saved-key SSH deployment, stable Keenetic WireGuard profiles and fail-closed WG → AWG routing; real household acceptance pending.
