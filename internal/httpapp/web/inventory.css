@@ -91,6 +91,18 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 #xray-import details{font-size:13px}
 #xray-import p{margin-bottom:12px}
 #qr-title,#xray-device{overflow-wrap:anywhere}
+#memory-dialog{width:min(540px,calc(100% - 32px));overflow-wrap:anywhere}
+#memory-dialog .dialog-heading{margin-bottom:4px;gap:8px}
+#memory-dialog .muted,.memory-row span{color:var(--ink-muted)}
+#memory-status{margin-top:16px}
+#memory-report{font-size:13px;font-variant-numeric:tabular-nums;line-height:1.55}
+#memory-report h3{margin:0 0 6px;font-size:15px}
+.memory-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.memory-row strong{font-weight:550;text-align:right}
+.memory-host,.memory-services,.memory-history{margin-top:16px}
+.memory-services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px}
+.memory-services section{background:var(--tint);padding:12px 14px;border-radius:12px}
+.memory-event{display:grid;gap:2px;border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 @container(max-width:680px){
  .protocols{grid-template-columns:minmax(0,1fr);gap:16px}
  .protocol:first-child:not(:only-child){padding-right:0}

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -28,18 +29,21 @@ import (
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
 	"github.com/NetherQuartz/cu-chi/internal/gateway"
 	"github.com/NetherQuartz/cu-chi/internal/store"
+	"github.com/NetherQuartz/cu-chi/internal/worker"
 )
 
 //go:embed web/*
 var web embed.FS
 
 type App struct {
-	cfg      config.Config
-	db       *store.Store
-	box      *cryptobox.Box
-	oauth    *oauth2.Config
-	verifier *oidc.IDTokenVerifier
-	client   *http.Client
+	cfg         config.Config
+	db          *store.Store
+	box         *cryptobox.Box
+	oauth       *oauth2.Config
+	verifier    *oidc.IDTokenVerifier
+	client      *http.Client
+	memoryBusy  atomic.Bool
+	memoryProbe worker.MemoryProbe
 }
 type authenticated func(http.ResponseWriter, *http.Request, store.Session)
 
@@ -49,6 +53,7 @@ func New(ctx context.Context, cfg config.Config, db *store.Store) (*App, error) 
 		return nil, err
 	}
 	a := &App{cfg: cfg, db: db, box: box, client: &http.Client{Timeout: 15 * time.Second}}
+	a.memoryProbe = deployer.SSH{}.CheckMemory
 	if !cfg.DevAuth {
 		provider, err := oidc.NewProvider(oidc.ClientContext(ctx, a.client), cfg.Issuer)
 		if err != nil {

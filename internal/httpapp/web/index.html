@@ -141,6 +141,13 @@
   <div class="dialog-actions"><button type="button" class="button secondary" data-close>Отмена</button><button type="submit" class="button primary">Развернуть</button></div>
  </form>
 </dialog>
+<dialog id="memory-dialog" aria-labelledby="memory-title" aria-describedby="memory-host">
+ <div class="dialog-heading"><h2 id="memory-title">Диагностика памяти</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div>
+ <p id="memory-host" class="muted"></p>
+ <p id="memory-status" class="status-tag progress" role="status">Проверяем память и журнал VPS…</p>
+ <p class="form-error" role="alert"></p>
+ <div id="memory-report" aria-live="polite"></div>
+</dialog>
 <dialog id="xray-preview-dialog" aria-labelledby="xray-preview-title">
  <div class="dialog-heading"><h2 id="xray-preview-title">Проверить Xray</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">×</button></div>
  <p id="xray-preview-host" class="muted"></p>

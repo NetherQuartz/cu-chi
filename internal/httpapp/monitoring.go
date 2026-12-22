@@ -27,6 +27,7 @@ func validLocation(country, city string) bool {
 	return countryCodes[country] && utf8.ValidString(city) && utf8.RuneCountInString(city) <= 80 && !strings.ContainsFunc(city, unicode.IsControl)
 }
 func (a *App) monitoringRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/admin/servers/{id}/memory-check", a.auth(true, a.checkMemory))
 	mux.HandleFunc("PATCH /api/admin/servers/{id}/location", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		id := r.PathValue("id")
 		if !uuidRE.MatchString(id) {

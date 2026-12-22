@@ -28,11 +28,24 @@ async function run(browser,width,role,colorScheme){
  }));
  const history=points.filter((_,i)=>i<20||i>29).map((p,i)=>i>=31&&i<38?{at:p.at,missing:true,issue:'collection_failed'}:p);
  let stamp=at(1);
+ const memory={
+  total_kib:2097152,available_kib:1572864,swap_total_kib:0,swap_free_kib:0,
+  containers:{xray:{current:33554432,peak:67108864,limit:0,oom_kill:0},caddy:{current:20510123,peak:0,limit:268435456,oom_kill:1}},
+  previous:{available:true,kernel_oom:1,oomd_kill:0,io_errors:0,hung_tasks:0},
+  kills:[{at:at(15),source:'kernel',process:'xray',rss_kib:786432}]
+ };
+ let memoryChecks=0;
  await page.route('**/*',async r=>{
   const url=new URL(r.request().url()),p=url.pathname;
   if(url.hostname!=='127.0.0.1'){errors.push('external request');return r.abort();}
   if(!p.startsWith('/api/'))return r.fulfill({path:path.join(root,p==='/'?'index.html':p)});
   if(role!=='admin'&&p.startsWith('/api/admin/'))errors.push('admin route as user');
+  if(p==='/api/admin/servers/x/memory-check'){
+   memoryChecks++;
+   if(r.request().method()!=='POST'||r.request().headers()['x-csrf-token']!=='token'||r.request().postData()!=='{}')errors.push('bad memory request');
+   if(memoryChecks===3)return r.fulfill({status:504,json:{error:'Сервер не успел завершить проверку памяти'}});
+   return r.fulfill({json:memory});
+  }
   if(p==='/api/traffic'){
    const server=url.searchParams.get('server_id');
    const data={since:at(60),until:at(0),bucket_seconds:60,history:points,rows:rows.filter(row=>!server||row.server_id===server)};
@@ -111,6 +124,34 @@ async function run(browser,width,role,colorScheme){
   assert.equal(await area.getAttribute('aria-valuenow'),'1');
   assert.ok(await area.evaluate(el=>document.activeElement===el));
   await assertLayout('servers');
+  assert.equal(memoryChecks,0);
+  const check=x.getByRole('button',{name:'Диагностика памяти'});
+  const dialog=page.getByRole('dialog',{name:'Диагностика памяти'});
+  await x.locator('.server-settings > summary').click();
+  await check.click();
+  await dialog.getByText('64 МиБ').waitFor();
+  assert.match(await dialog.innerText(),/Xray · RSS 768 МиБ/);
+  assert.match(await dialog.innerText(),/Ядро Linux/);
+  assert.match(await dialog.innerText(),/Не задан/);
+  assert.match(await dialog.innerText(),/Отключена/);
+  assert.match(await dialog.innerText(),/256 МиБ/);
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  if(process.env.CUCHI_SCREENSHOTS)await dialog.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'memory-'+width+'.png')});
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  memory.previous={available:false};
+  memory.containers=null;
+  memory.kills=null;
+  await check.click();
+  await dialog.getByText('Журнал предыдущей загрузки недоступен.').waitFor();
+  assert.equal(await dialog.getByText('Нет данных о контейнере').count(),2);
+  assert.doesNotMatch(await dialog.innerText(),/RSS|NaN|undefined|нет записей/);
+  await dialog.getByRole('button',{name:'Закрыть'}).click();
+  await check.click();
+  await dialog.getByRole('alert').filter({hasText:'Сервер не успел завершить проверку памяти'}).waitFor();
+  assert.equal(await dialog.locator('#memory-report').innerText(),'');
+  await page.keyboard.press('Escape');
+  assert.equal(memoryChecks,3);
  }
  assert.deepEqual(errors,[]);
  console.log(width,colorScheme,role,'monitoring passed');

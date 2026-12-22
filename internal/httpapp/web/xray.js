@@ -37,6 +37,13 @@ function renderXrayServer(card,server,controls,tools,busy){
  if(n.error)card.append(node('p','form-error',`${xrayErrors[n.error]||n.error} Повтор через 3 минуты.`));
  else if(!ready)card.append(statusTag('Настраиваем Xray…','progress'));
  if(site&&!n.published&&ready)controls.append(actionButton('Проверить на устройстве',()=>openXrayPreview(server,n)));
+ if(site&&n.applied>0){
+  const check=node('button','button secondary','Диагностика памяти');
+  check.type='button';
+  check.setAttribute('aria-haspopup','dialog');
+  check.addEventListener('click',()=>openMemoryCheck(server));
+  tools.append(check);
+ }
  const retry=actionButton('Применить Xray заново',async()=>{
   if(!confirm(`Повторно применить Xray на «${server.name}»? Активные подключения могут ненадолго прерваться.`))return;
   await api(path+'/xray',{method:'POST',body:'{}'});
@@ -57,6 +64,68 @@ function renderXrayServer(card,server,controls,tools,busy){
  },n.published?'secondary':'primary');
  publish.disabled=site&&!n.published&&!ready;
  (n.published?tools:controls).append(publish);
+}
+const memoryDialog=$('#memory-dialog'),memoryReport=$('#memory-report');
+let memoryRequest;
+memoryDialog.addEventListener('close',()=>{
+ memoryRequest?.abort();
+ memoryReport.replaceChildren();
+});
+async function openMemoryCheck(server){
+ const {signal}=memoryRequest=new AbortController();
+ $('#memory-host').textContent=server.name;
+ $('#memory-status').hidden=false;
+ openDialog('memory');
+ memoryDialog.scrollTop=0;
+ try{
+  const data=await api(`/api/admin/servers/${server.id}/memory-check`,{method:'POST',body:'{}',signal});
+  if(!signal.aborted&&memoryDialog.open)renderMemoryReport(data);
+ }catch(error){
+  if(!signal.aborted)$('.form-error',memoryDialog).textContent=error.message;
+ }finally{
+  if(!signal.aborted)$('#memory-status').hidden=true;
+ }
+}
+function renderMemoryReport(data){
+ const {total_kib,available_kib,swap_total_kib,swap_free_kib,containers,previous,kills}=data;
+ const kib=n=>bytes(n*1024);
+ const row=(label,value)=>{
+  const line=node('p','memory-row');
+  line.append(node('span','',label),node('strong','',value));
+  return line;
+ };
+ const host=node('div','memory-host');
+ host.append(row('Доступно RAM',kib(available_kib)+' из '+kib(total_kib)),
+  row('Подкачка',swap_total_kib?kib(swap_total_kib-swap_free_kib)+' из '+kib(swap_total_kib):'Отключена'));
+ const services=node('div','memory-services');
+ for(const [key,name] of [['xray','Xray'],['caddy','Caddy']]){
+  const service=node('section'),stats=containers?.[key];
+  service.append(node('h3','',name));
+  if(stats){
+   service.append(row('Сейчас',bytes(stats.current)),row('Пик',stats.peak?bytes(stats.peak):'—'),
+    row('Лимит',stats.limit?bytes(stats.limit):'Не задан'));
+   if(stats.oom_kill)service.append(row('Остановки (OOM)',stats.oom_kill));
+  }else service.append(node('p','muted','Нет данных о контейнере'));
+  services.append(service);
+ }
+ const history=node('section','memory-history');
+ history.append(node('h3','','Предыдущая загрузка VPS'));
+ if(!previous.available)history.append(node('p','muted','Журнал предыдущей загрузки недоступен.'));
+ else if(previous.kernel_oom||previous.oomd_kill){
+  const count=previous.kernel_oom+previous.oomd_kill;
+  history.append(row('Завершения из-за нехватки памяти',count));
+  if(kills?.length&&kills.length<count)history.append(node('p','muted',`Показаны последние ${kills.length} событий`));
+  for(const event of kills||[]){
+   const name={xray:'Xray',caddy:'Caddy',dockerd:'Docker',other:'Процесс не определён'}[event.process]||event.process;
+   const line=node('p','memory-event');
+   line.append(node('strong','',name+(event.rss_kib?' · RSS '+kib(event.rss_kib):'')),
+    node('span','muted',dateLabel(event.at)+' · '+(event.source==='kernel'?'Ядро Linux':'systemd-oomd')));
+   history.append(line);
+  }
+ }else history.append(node('p','muted','В журнале нет записей о завершении процессов из-за нехватки памяти.'));
+ if(previous.io_errors)history.append(row('Ошибки ввода-вывода',previous.io_errors));
+ if(previous.hung_tasks)history.append(row('Зависшие задачи',previous.hung_tasks));
+ memoryReport.replaceChildren(host,services,history);
 }
 const xraySetup=$('#xray-setup-form');
 let xrayServer;
