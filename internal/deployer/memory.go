@@ -47,10 +47,20 @@ type PreviousBoot struct {
 	HungTasks int64 `json:"hung_tasks"`
 }
 type MemoryKill struct {
-	At      time.Time `json:"at"`
-	Source  string    `json:"source"`
-	Process string    `json:"process"`
-	RSS     int64     `json:"rss_kib"`
+	At      time.Time    `json:"at"`
+	Source  string       `json:"source"`
+	Process string       `json:"process"`
+	RSS     int64        `json:"rss_kib"`
+	Tasks   *MemoryTasks `json:"tasks,omitempty"`
+}
+
+// From the kernel's task table for a single OOM event. Shared pages may
+// appear in several processes, so these numbers are not a host total.
+type MemoryTasks struct {
+	Xray       int64 `json:"xray_kib"`
+	Caddy      int64 `json:"caddy_kib"`
+	Other      int64 `json:"other_kib"`
+	VictimAnon int64 `json:"victim_anon_kib"`
 }
 
 func (SSH) CheckMemory(ctx context.Context, c Credentials, id string) (MemoryReport, error) {
@@ -75,8 +85,19 @@ func parseMemoryReport(out string) (MemoryReport, error) {
 	bad := errors.New("invalid memory report")
 	report := MemoryReport{Containers: map[string]ContainerMemory{}, Kills: []MemoryKill{}}
 	seen := map[string]bool{}
+	var lastKernel *MemoryKill
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Fields(line)
+		if len(f) > 0 && f[0] == "TASKS" {
+			t := new(MemoryTasks)
+			if lastKernel == nil || !memoryNumbers(f[1:], &t.Xray, &t.Caddy, &t.Other, &t.VictimAnon) || t.VictimAnon > lastKernel.RSS {
+				return MemoryReport{}, bad
+			}
+			lastKernel.Tasks = t
+			lastKernel = nil
+			continue
+		}
+		lastKernel = nil
 		if len(f) == 0 || seen["END"] || (f[0] != "CG" && f[0] != "KILL" && seen[f[0]]) {
 			return MemoryReport{}, bad
 		}
@@ -133,7 +154,10 @@ func parseMemoryReport(out string) (MemoryReport, error) {
 			if !memoryNumbers([]string{f[1], f[4]}, &ts, &rss) || ts <= 0 || ts > 253402300799 {
 				return MemoryReport{}, bad
 			}
-			report.Kills = append(report.Kills, MemoryKill{time.Unix(ts, 0).UTC(), f[2], f[3], rss})
+			report.Kills = append(report.Kills, MemoryKill{At: time.Unix(ts, 0).UTC(), Source: f[2], Process: f[3], RSS: rss})
+			if f[2] == "kernel" {
+				lastKernel = &report.Kills[len(report.Kills)-1]
+			}
 		case "END":
 			if len(f) != 1 {
 				return MemoryReport{}, bad

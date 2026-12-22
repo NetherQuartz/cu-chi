@@ -22,3 +22,21 @@ func TestMemoryReport(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryTasks(t *testing.T) {
+	const header = "MEM 2048 1500 4096 300\nPREV 1 2 0 0 1\n"
+	const kernel = "KILL 1700000000 kernel xray 1300\n"
+	const tasks = "TASKS 1300 120 1020 1200\n"
+	r, err := parseMemoryReport(header + kernel + tasks + kernel + tasks + "END")
+	if err != nil || len(r.Kills) != 2 || r.Kills[1].Tasks == nil || *r.Kills[1].Tasks != (MemoryTasks{1300, 120, 1020, 1200}) {
+		t.Fatal("missing OOM snapshot", err)
+	}
+	for _, invalid := range []string{
+		tasks, kernel + tasks + tasks, kernel + "TASKS 10 5 4 2000\n", kernel + "TASKS 10 private 15 0\n",
+		"KILL 1700000000 oomd other 0\n" + tasks, kernel + "VM 0 0 0\n" + tasks,
+	} {
+		if _, err := parseMemoryReport(header + invalid + "END"); err == nil {
+			t.Error("accepted invalid OOM snapshot")
+		}
+	}
+}

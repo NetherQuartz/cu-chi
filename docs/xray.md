@@ -37,6 +37,14 @@ An existing REALITY server keeps its existing settings and links. Transport chan
 
 The [Keenetic gateway](local-gateway.md) can use one published server with its own credential. It does not import an ordinary user subscription.
 
+## Memory on XHTTP hosts
+
+The two long-running containers share a 1 GiB budget on a dedicated family VPS. Docker caps Caddy at 384 MiB and Xray at 640 MiB. Their Go runtimes get softer targets of 256 and 448 MiB respectively. The gap allows for allocations outside the Go heap and transient growth. These are initial operating limits for a small deployment. They do not guarantee that an overloaded process will stay up. Docker can restart a killed container, dropping its connections. Neither container uses swap. The host swap configuration, AWG, gateways and REALITY are unchanged.
+
+The first successful XHTTP apply after the upgrade replaces both containers once. To schedule it deliberately use **Серверы → Управление сервером → Применить Xray заново** during a quiet period. Certificate storage, device credentials and links survive. The site stays up on subsequent profile updates unless its content, image or budget changes. An unsuccessful probe restores the previous containers.
+
+Use **Диагностика памяти** to verify both hard limits, current and peak container memory and the previous boot's OOM events. A recognized kernel task table gives process RSS for Xray, Caddy and other processes at the time of the kill. Shared pages may appear more than once. Container memory includes more than process RSS. Look at peak and restart behavior under representative load before resizing a VPS. The journal and task table are optional.
+
 ## Device activity
 
 For nodes deployed before activity tracking, use **Применить Xray заново** once in the server settings. This can briefly interrupt the connection. Credentials, subscription URLs and the selected transport stay the same. New deployments include tracking automatically.

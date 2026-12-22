@@ -121,6 +121,12 @@ function renderMemoryReport(data){
    line.append(node('strong','',name+(event.rss_kib?' · RSS '+kib(event.rss_kib):'')),
     node('span','muted',dateLabel(event.at)+' · '+(event.source==='kernel'?'Ядро Linux':'systemd-oomd')));
    history.append(line);
+   if(event.tasks){
+    const t=event.tasks;
+    history.append(row('Анонимная память процесса',kib(t.victim_anon_kib)),
+     node('p','muted','RSS в момент сбоя. Общие страницы могут учитываться несколько раз.'),
+     row('Xray',kib(t.xray_kib)),row('Caddy',kib(t.caddy_kib)),row('Прочие процессы в журнале',kib(t.other_kib)));
+   }
   }
  }else history.append(node('p','muted','В журнале нет записей о завершении процессов из-за нехватки памяти.'));
  if(previous.io_errors)history.append(row('Ошибки ввода-вывода',previous.io_errors));

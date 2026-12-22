@@ -37,7 +37,8 @@ func TestMemoryCheckScript(t *testing.T) {
 	put("sys/fs/cgroup/docker/"+c+"/memory.peak", "4096\n")
 	put("sys/fs/cgroup/docker/"+c+"/memory.max", "32768\n")
 
-	const mocks = `timeout() {
+	const mocks = `getconf(){ echo 4096; }
+timeout() {
   [[ $1 == -k && $2 == 1 && $3 -le 7 ]] || return 1
   shift 3
   "$@"
@@ -66,6 +67,16 @@ journalctl(){
 1765751239.000000 systemd-oomd[37]: Killed /system.slice/docker-%s.scope due to memory pressure.
 `
 	oom := fmt.Sprintf(logs, c)
+	const table = `1765751232.111111 kernel: Tasks state (memory values in pages):
+1765751232.111112 kernel: [  pid  ]   uid  tgid total_vm      rss rss_anon rss_file rss_shmem pgtables_bytes swapents oom_score_adj name
+1765751232.111113 kernel: [    150] 65532 150  9000    111 100 11 0 65536 0 -500 xray
+1765751232.111114 kernel: [   1234] 65532 1234 8000    260 256 4 0 65536 0 0 caddy
+1765751232.111115 kernel: [    377]     0 377  8025    100 80 20 0 65536 0 0 private app
+1765751232.111116 kernel: [1030405]     0 1030405 8025  15 13 2 0 65536 0 0 xray
+1765751232.111117 kernel: oom-kill:constraint=CONSTRAINT_NONE,task=caddy,pid=1234,uid=65532
+`
+	const killed = "1765751232.111118 kernel: Out of memory: Killed process 1234 (caddy) total-vm:8000kB, anon-rss:1024kB, file-rss:16kB, shmem-rss:0kB, UID:65532\n"
+	const killReport = cgX + cgC + "PREV 1 1 0 0 0\nKILL 1765751232 kernel caddy 1040\n"
 	var systemLog, systemWant string
 	for i, name := range []string{"sshd-session", "apt-get", "unattended-upgr", "systemd-journal", "containerd", "sshd", "apt", "caddy"} {
 		systemLog += fmt.Sprintf("%d.202600 kernel[0]: Out of memory: Killed process 1234 (%s) total-vm:8000kB, anon-rss:1kB, file-rss:0kB, shmem-rss:0kB, UID:0\n", i+1, name)
@@ -80,6 +91,11 @@ journalctl(){
 		}
 	}
 	for _, tt := range []struct{ mode, journal, want string }{
+		{"tasks", table + killed, killReport + "TASKS 504 1040 400 1024\n"},
+		{"malformed", strings.Replace(table, "111 100", "bad 100", 1) + killed, killReport},
+		{"missing-victim", strings.Replace(table, "[   1234]", "[   9999]", 1) + killed, killReport},
+		{"stale", strings.Replace(table, "1765751232.", "1765751032.", 1) + killed, killReport},
+		{"reset", table + killed + killed, cgX + cgC + "PREV 1 2 0 0 0\nKILL 1765751232 kernel caddy 1040\nTASKS 504 1040 400 1024\nKILL 1765751232 kernel caddy 1040\n"},
 		{"working", oom, cgX + cgC + "PREV 1 2 1 1 1\nKILL 1765751237 kernel xray 1042\nKILL 1765751238 kernel other 123\nKILL 1765751239 oomd caddy 0\n"},
 		{"foreign", "10.000000 kernel: ready\n11.000000 systemd-oomd[41]: Killed /system.slice/docker-" + x + ".scope due to memory pressure.\n", cgC + "PREV 1 0 1 0 0\nKILL 11 oomd other 0\n"},
 		{"empty", "", cgX + cgC + "PREV 0 0 0 0 0\n"},

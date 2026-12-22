@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/netip"
 	"os"
@@ -215,11 +216,24 @@ func TestXHTTPDeployment(t *testing.T) {
 		}
 		return string(b)
 	}
+	checkBudget := func(name string, limit int64, soft string) {
+		t.Helper()
+		const fields = "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.RestartPolicy.Name}} {{range .Config.Env}}{{println .}}{{end}}"
+		out, err := exec.Command("docker", "inspect", "--format", fields, name).Output()
+		prefix := fmt.Sprintf("%d %d unless-stopped ", limit, limit)
+		if err != nil || !strings.HasPrefix(string(out), prefix) ||
+			!strings.Contains("\n"+strings.TrimPrefix(string(out), prefix), "\nGOMEMLIMIT="+soft+"\n") {
+			t.Fatalf("unexpected resource policy for %s", name)
+		}
+	}
 	apply("1", nil, false)
+	checkBudget(site, 384<<20, "256MiB")
+	checkBudget(backend, 640<<20, "448MiB")
 	checkXrayStats(t, backend, "")
 	web := container(site)
 	device := cryptobox.ID()
 	apply("2", []string{device}, false)
+	checkBudget(backend, 640<<20, "448MiB")
 	checkXrayStats(t, backend, device)
 	active := container(backend)
 	if container(site) != web {

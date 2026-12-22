@@ -32,7 +32,7 @@ async function run(browser,width,role,colorScheme){
   total_kib:2097152,available_kib:1572864,swap_total_kib:0,swap_free_kib:0,
   containers:{xray:{current:33554432,peak:67108864,limit:0,oom_kill:0},caddy:{current:20510123,peak:0,limit:268435456,oom_kill:1}},
   previous:{available:true,kernel_oom:1,oomd_kill:0,io_errors:0,hung_tasks:0},
-  kills:[{at:at(15),source:'kernel',process:'xray',rss_kib:786432}]
+  kills:[{at:at(15),source:'kernel',process:'xray',rss_kib:786432,tasks:{xray_kib:786432,caddy_kib:68608,other_kib:262144,victim_anon_kib:737280}}]
  };
  let memoryChecks=0;
  await page.route('**/*',async r=>{
@@ -132,6 +132,8 @@ async function run(browser,width,role,colorScheme){
   await dialog.getByText('64 МиБ').waitFor();
   assert.match(await dialog.innerText(),/Xray · RSS 768 МиБ/);
   assert.match(await dialog.innerText(),/Ядро Linux/);
+  assert.match(await dialog.innerText(),/720 МиБ/);
+  assert.match(await dialog.innerText(),/67 МиБ/);
   assert.match(await dialog.innerText(),/Не задан/);
   assert.match(await dialog.innerText(),/Отключена/);
   assert.match(await dialog.innerText(),/256 МиБ/);

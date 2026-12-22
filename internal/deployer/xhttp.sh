@@ -82,9 +82,13 @@ done
 docker run --rm "${safe[@]}" --network none -v "$stage/server.json:/config.json:ro" "$image" run -test -c /config.json >/dev/null || fail xhttp_runtime_failed
 
 # TLS storage survives restarts, user changes and failed deployment attempts.
-# The HTTPS frontend is only replaced when the site or its image changes.
+# Give Go room to collect before the hard ceiling. These budgets leave
+# roughly half a small 2 GiB node for the OS, Docker and transient work.
+web_limits=(--memory=384m --memory-swap=384m --env GOMEMLIMIT=256MiB)
+backend_limits=(--memory=640m --memory-swap=640m --env GOMEMLIMIT=448MiB)
+# Upgrade unrestricted sites once without restarting on every user change.
 install -d -o 65532 -g 65532 -m 700 "$base/data"
-hash=$(cd "$stage" && { sha256sum Caddyfile index.html; echo "$web_image"; } | sha256sum | cut -d' ' -f1)
+hash=$(cd "$stage" && { sha256sum Caddyfile index.html; printf '%s\n' "$web_image" "${web_limits[@]}"; } | sha256sum | cut -d' ' -f1)
 web="$base/web.$hash"
 if [[ ! -d $web ]]; then
     mkdir "$stage/web"
@@ -110,7 +114,7 @@ backup() {
 }
 if $replace_site; then
     backup "$site"
-    docker run -d "${safe[@]}" --name "$site" --label "io.cuchi.web=$hash" --restart unless-stopped \
+    docker run -d "${safe[@]}" "${web_limits[@]}" --name "$site" --label "io.cuchi.web=$hash" --restart unless-stopped \
         --network "$network" -p 443:8443/tcp "${web_args[@]}" "$web_image" >/dev/null || fail xhttp_site_failed
 else
     docker start "$site" >/dev/null
@@ -130,7 +134,7 @@ done
 $ready || fail xhttp_tls_failed
 
 backup "$backend"
-docker run -d "${safe[@]}" --network "$network" --name "$backend" --label io.cuchi.activity=1 --restart unless-stopped \
+docker run -d "${safe[@]}" "${backend_limits[@]}" --network "$network" --name "$backend" --label io.cuchi.activity=1 --restart unless-stopped \
     -v "$stage/server.json:/config.json:ro" "$image" run -c /config.json >/dev/null || fail xhttp_runtime_failed
 docker run -d "${safe[@]}" --name "$probe" --network "container:$site" \
     -v "$stage/client.json:/config.json:ro" "$image" run -c /config.json >/dev/null || fail xhttp_proxy_failed
