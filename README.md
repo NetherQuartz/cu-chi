@@ -2,7 +2,7 @@
 
 Self-hosted family VPN management with Synology SSO, individual device profiles and VPS deployment.
 
-The owner has confirmed Synology SSO, AmneziaWG and Xray subscriptions, ordinary WireGuard from Keenetic through an AmneziaWG gateway, and Web Push on desktop, Android and iPhone. The Xray gateway path has been tested in an isolated network. Household acceptance is still pending.
+The owner has confirmed Synology SSO, AmneziaWG and Xray subscriptions, ordinary WireGuard from Keenetic through an AmneziaWG gateway, and Web Push on desktop, Android and iPhone. The managed gateway also passed a live switch to Xray over XHTTP with TLS, including DNS, HTTPS and exit address checks from a LAN client.
 
 ## Current functionality
 
