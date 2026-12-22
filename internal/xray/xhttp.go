@@ -62,7 +62,7 @@ func XHTTPConfigs(domain, short, probe string, clients []string) ([]byte, []byte
 	settings := object{"host": domain, "path": XHTTPPath(short), "mode": "packet-up"}
 	inbound := object{"listen": "0.0.0.0", "port": 8081, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": object{"network": "xhttp", "security": "none", "xhttpSettings": settings}}
 	server := serverConfig(inbound)
-	outbound := object{"protocol": "vless", "settings": object{"vnext": []object{{"address": "127.0.0.1", "port": 8443, "users": []object{{"id": probe, "encryption": "none"}}}}}, "streamSettings": object{"network": "xhttp", "security": "tls", "tlsSettings": object{"serverName": domain, "alpn": []string{"h2"}}, "xhttpSettings": settings}}
+	outbound := xhttpOutbound("127.0.0.1", 8443, probe, domain, short)
 	a, err := json.Marshal(server)
 	if err != nil {
 		return nil, nil, err

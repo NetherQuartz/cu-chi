@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ -f /run/cuchi-gateway-ready ] || { echo CUCHI_ERROR_runtime_start_failed; exit 1; }
-# Check actual uplink DNS and HTTPS; binding the AWG source selects the
+# Check actual uplink DNS and HTTPS; binding the uplink source selects the
 # tunnel-only policy table. Failure marks unhealthy and never enables WAN.
 address=$(cat /run/uplink-address)
 address=${address%/*}

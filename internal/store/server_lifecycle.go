@@ -35,8 +35,8 @@ func lockServerEdit(ctx context.Context, tx pgx.Tx, id string) error {
 	}
 	// A gateway deployment also consumes this server's exported endpoint and keys.
 	// Lock queued gateway rows against a concurrent claim until the edit commits.
-	rows, err := tx.Query(ctx, `SELECT g.state FROM gateways g JOIN profiles p ON p.id=g.desired_profile_id
-     WHERE p.server_id=$1 AND g.kind='deploy' AND g.state IN ('queued','running') FOR UPDATE OF g`, id)
+	rows, err := tx.Query(ctx, `SELECT g.state FROM gateways g LEFT JOIN profiles p ON p.id=g.desired_profile_id
+     WHERE (p.server_id=$1 OR g.desired_xray_id=$1) AND g.kind='deploy' AND g.state IN ('queued','running') FOR UPDATE OF g`, id)
 	if err != nil {
 		return err
 	}
@@ -121,11 +121,12 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 	}
 	for _, stmt := range []string{
 		"DELETE FROM server_hardening WHERE server_id=$1",
+		"DELETE FROM pending_device_removals WHERE server_id=$1",
 		"UPDATE vpn_preferences SET default_server_id=NULL WHERE default_server_id=$1",
 		"UPDATE jobs SET status='cancelled',stage='cancelled',run_token=NULL,finished_at=now() WHERE server_id=$1 AND status IN ('queued','running')",
-		`UPDATE gateways g SET state=CASE WHEN applied_profile_id IS NULL THEN 'new' ELSE 'ready' END,
-     generation=generation+1,run_token=NULL,desired_profile_id=NULL,error=''
-   FROM profiles p WHERE p.id=g.desired_profile_id AND p.server_id=$1 AND g.kind='deploy' AND g.state='queued'`,
+		`UPDATE gateways g SET state=CASE WHEN applied_profile_id IS NULL AND applied_xray_id IS NULL THEN 'new' ELSE 'ready' END,
+     generation=generation+1,run_token=NULL,desired_profile_id=NULL,desired_xray_id=NULL,error=''
+   WHERE (g.desired_xray_id=$1 OR EXISTS(SELECT 1 FROM profiles p WHERE p.id=g.desired_profile_id AND p.server_id=$1)) AND g.kind='deploy' AND g.state='queued'`,
 		"UPDATE profiles SET state='archived' WHERE server_id=$1 AND state<>'revoked'",
 		`INSERT INTO archived_xray_devices(device_id,server_id)
     SELECT d.device_id,n.server_id FROM xray_devices d JOIN xray_nodes n ON n.server_id=$1

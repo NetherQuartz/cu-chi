@@ -11,7 +11,7 @@ Last updated 2026-12-22. This file intentionally contains no private infrastruct
 - Host control plane on DSM 7.2/Xpenology; Synology SSO and administrator group are authoritative.
 - Users keep their existing AmneziaWG apps and manually reissue/import device profiles.
 - Browser push reminders are wanted, including the documented iOS PWA installation step.
-- Keenetic ordinary-WG local gateway, WARP and VLESS are later stages.
+- Keenetic LAN WireGuard, per-server WARP and VLESS subscriptions are implemented. Preserve fail-closed behavior on the gateway.
 
 ## Implemented in the first working slice
 
@@ -353,6 +353,15 @@ The NAS rollout and public ACME issuance passed on `dbff1ae`. Portal readiness, 
 
 - Use a direct network for acceptance. A router VPN invalidated the first baseline. After it was removed for the test device, we verified the original exit before and after each Android run. With v2rayNG 2.4.0 using the standard XHTTP profile, two separate VPN connections each passed eight HTTPS requests through Android's system VPN. Two independent services reported the intended exit. Browser Dialer was off.
 - The desktop device link passed six HTTPS requests using the pinned Xray core in a temporary container. Its TCP connections to the site used the phone's direct Wi-Fi path over USB with the phone VPN stopped. This verifies the desktop profile and core. Native macOS client import and the Mac's own direct network remain untested.
-- A future check can cover native clients on other platforms and a separate mobile network when available. Keep the trial private until the owner chooses to publish. A successful connection does not establish long-term reachability.
+- A future check can cover native clients on other platforms and a separate mobile network when available. A successful connection does not establish long-term reachability.
 
 The [stable XHTTP name idea](roadmap.md#stable-xhttp-names-across-vps-replacements-deferred) is deferred. No client or subscription behavior has changed.
+
+## Protocol inventory and gateway update, 2026-12-22
+
+The owner subsequently authorized publication of the XHTTP server and confirmed it appeared and worked. Preserve the active deployment. No credentials, profiles, server names or private infrastructure details belong in this log.
+
+- Migrations 021–024 add the optional Xray gateway, local device removal with deferred revocation, host incident tracking and explicit migration-only job intent. Updating the portal alone does not switch a VM, rotate device keys or publish any server.
+- Review of the portal job history established that the previous classifier inspected unrelated pending work on a former VPS. Tests reproduce unnecessary warnings and verify that new issuance, explicit revocation, missed prerequisites and host-key mismatches stay actionable. Local deletion is intentional and separate from confirmed server-side revocation.
+- UI tests use synthetic fixtures only. With Playwright available to Node and CHROME pointing to a local Chromium executable, run `node tests/inventory.cjs` and `node tests/monitoring.cjs`. Desktop, tablet and phone checks cover both themes, the two roles, filters, charts, current-device controls and notice navigation. The local Go race suite used disposable PostgreSQL 17. The gateway packet tests exercised both Xray transports, LAN DNS, return to AWG, an unavailable exit and loss of the TUN interface.
+- Roll out the green GitHub Actions SHA to the app and backup metadata together. Confirm the new graphs and any outstanding revocations in the portal. The gateway image is pinned by the new app. Test the optional Xray switch separately when a short interruption is acceptable. Protect the current household routing policy. The client traffic page measures AWG. Host monitoring checks SSH and relevant containers, with separate tunnel tests for AWG.

@@ -118,3 +118,17 @@ The VPS keeps a dedicated inet nftables table covering INPUT, FORWARD and an SSH
 Migration 020 adds a transport and domain to each Xray node. Existing rows default to REALITY. XHTTP nodes keep their public domain independent of the SSH address. The generated Xray identity supplies a stable per-server URL path and existing device seeds supply server-specific credentials. A pinned Caddy instance terminates HTTPS on the existing 443-to-8443 mapping used by the VPS firewall. Xray listens within a dedicated bridge. An application receipt on the VPS tracks a complete site/backend update for interrupted deployment recovery.
 
 New XHTTP nodes are hidden until an administrator explicitly publishes a verified revision. The private preview endpoint checks current admin status, the device owner's ID, active Xray grant and the server's applied revision in a single database query. Publication controls distribution. Hiding alone does not revoke previous grants. See [Xray operations](xray.md).
+
+## Protocol-specific inventory and gateway
+
+New servers offer a deployment choice. The portal shows only the controls for a configured protocol, with both sets preserved on legacy mixed deployments. The AWG default and Xray publication remain independent. Managed gateway devices link to the gateway page. A manually created gateway device retains its AWG controls.
+
+Migration 021 associates one gateway with an encrypted grant on a selected published Xray node. An additional grant can exist while changing uplinks. The worker waits for the selected revision, tests a candidate Xray container on the VM and uses the existing LAN WireGuard identity. A successful deployment retires obsolete Xray grants. The AWG profile is retained for switching back. See [local gateway](local-gateway.md).
+
+## Local deletion and migration failures
+
+Migration 022 records unapplied AWG removal generations. An explicit `DELETE /api/devices/{id}?local=true` checks ownership and rejects managed gateways. The transaction removes portal credentials, invalidates the subscription and queues full peer snapshots. HTTP 202 signals outstanding or unverifiable remote revocations, including archived servers. HTTP 204 means no unconfirmed removal remains. A successful later observation or SSH check can restart an exhausted AWG removal. Xray nodes use their existing reconciliation loop. Traffic history is keyed separately. The original strict API remains available without the flag.
+
+Migration 023 adds host incidents to the administrator inbox. Host samples are independent of the AWG synthetic probe. Data gaps and explicit failures have separate timestamps. See [health and notifications](health-notifications.md).
+
+Migration 024 records a job's purpose when the change is requested. Only the former-server part of a cross-server reissue can be marked as migration cleanup. A merge with other work clears that flag. Superseded or interrupted jobs pass their purpose and initiators to the next queued operation. Connection failures on cleanup jobs keep an informational record without a push. A changed host key remains actionable. Pending issuance on an old default can be superseded on the new default, while duplicate requests for the same target still conflict. Existing keys remain unconfirmed until a complete configuration without them is applied.

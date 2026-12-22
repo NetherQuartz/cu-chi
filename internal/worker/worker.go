@@ -60,8 +60,7 @@ func (w *Worker) lead(ctx context.Context) {
 		return
 	}
 	// A crashed running job must not disappear or override a newer queued change.
-	_, err = conn.Exec(ctx, `UPDATE jobs j SET status=CASE WHEN EXISTS(SELECT 1 FROM jobs q WHERE q.server_id=j.server_id AND q.status='queued') THEN 'failed' ELSE 'queued' END,stage='interrupted',error='Worker restarted; reconciliation queued',run_after=now() WHERE status='running'`)
-	if err != nil {
+	if err = w.DB.RecoverInterruptedJobs(ctx); err != nil {
 		return
 	}
 	for ctx.Err() == nil {

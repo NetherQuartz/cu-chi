@@ -116,11 +116,19 @@ func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) 
 			if err != nil {
 				return s, bad
 			}
-		case "TUNNEL":
+		case "TUNNEL", "XRAY", "SITE":
 			if len(f) != 2 || (f[1] != "0" && f[1] != "1") {
 				return s, bad
 			}
-			s.Tunnel = f[1] == "1"
+			running := f[1] == "1"
+			switch kind {
+			case "TUNNEL":
+				s.Tunnel = running
+			case "XRAY":
+				s.Xray = &running
+			case "SITE":
+				s.Site = &running
+			}
 		case "PEER", "HANDSHAKE":
 			want := 4
 			if kind == "HANDSHAKE" {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
 	"github.com/NetherQuartz/cu-chi/internal/gateway"
 	"github.com/NetherQuartz/cu-chi/internal/store"
@@ -32,9 +33,33 @@ func (a *App) gatewayRoutes(mux *http.ServeMux) {
 			apiError(w, 503, "Обновите панель из GitHub CI: образ шлюза не настроен")
 			return
 		}
-		err := a.db.QueueGateway(r.Context(), s.User, id, action)
+		var server string
+		var seed []byte
+		if action == "deploy" && r.ContentLength != 0 {
+			var opt struct {
+				XrayServerID string `json:"xray_server_id"`
+			}
+			if !decode(w, r, &opt) {
+				return
+			}
+			if !uuidRE.MatchString(opt.XrayServerID) {
+				apiError(w, 400, "Выберите сервер Xray")
+				return
+			}
+			g, err := a.db.Gateway(r.Context(), id)
+			if a.vpnError(w, err) {
+				return
+			}
+			server = opt.XrayServerID
+			seed = a.box.Seal([]byte(cryptobox.Token()), "xray-device:"+g.DeviceID)
+		}
+		err := a.db.QueueGateway(r.Context(), s.User, id, action, server, seed)
 		if errors.Is(err, store.ErrConflict) {
-			apiError(w, 409, "Дождитесь текущей операции. Для развёртывания сначала выпустите профиль шлюза и дождитесь его готовности на VPS.")
+			if server != "" {
+				apiError(w, 409, "Шлюз занят или сервер Xray ещё не готов. Обновите список серверов.")
+			} else {
+				apiError(w, 409, "Дождитесь завершения операции и готовности профиля AmneziaWG.")
+			}
 			return
 		}
 		if a.vpnError(w, err) {

@@ -3,10 +3,12 @@ package httpapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/NetherQuartz/cu-chi/internal/awg"
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/store"
 	"github.com/NetherQuartz/cu-chi/internal/telemetry"
+	"github.com/jackc/pgx/v5"
 	"strings"
 	"testing"
 	"time"
@@ -173,4 +175,233 @@ func TestLocationAndMonitoringAPI(t *testing.T) {
 	requireStatus(t, request(a, "GET", "/flags/xx.svg", admin, ""), 404)
 	requireStatus(t, request(a, "GET", "/api/traffic?period=invalid", user, ""), 400)
 	requireStatus(t, request(a, "GET", "/api/traffic?server_id=invalid", user, ""), 400)
+}
+
+func TestHostAlertsAndHistory(t *testing.T) {
+	a, admin, server, _, _ := vpnSetup(t)
+	ctx := context.Background()
+	user := account(t, a, "user")
+	requireStatus(t, request(a, "POST", "/api/push/subscription", admin, pushBody("https://fcm.googleapis.com/fcm/send/monitor")), 204)
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-6 * time.Minute)
+	save := func(issue string) {
+		t.Helper()
+		if err := a.db.SaveObservation(ctx, server, telemetry.Sample{At: at, Boot: "host", Tunnel: true}, issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(who identity, n int) {
+		t.Helper()
+		notices, err := a.db.Inbox(ctx, who.user)
+		if err != nil || len(notices) != n {
+			t.Fatalf("inbox %+v: %v", notices, err)
+		}
+	}
+	save("")
+	at = at.Add(time.Minute)
+	first := at
+	save("collection_failed")
+	save("collection_failed") // A retry is not a second poll.
+	at = at.Add(time.Minute)
+	save("collection_failed")
+	count(admin, 0)
+	at = at.Add(time.Minute)
+	save("collection_failed")
+	count(admin, 1)
+	at = at.Add(time.Minute)
+	save("collection_failed")
+	count(admin, 1)
+	count(user, 0)
+	monitors, err := a.db.Monitors(ctx)
+	if err != nil || len(monitors) != 1 || !monitors[0].Incident || monitors[0].Failures != 4 || !monitors[0].FailedSince.Equal(first) || !monitors[0].SucceededAt.Equal(first.Add(-time.Minute)) {
+		t.Fatalf("incident timing %+v: %v", monitors, err)
+	}
+	if _, err = a.db.NextProbe(ctx); err == nil {
+		t.Fatal("redundant SSH management alert risk")
+	}
+	push := func(kind string) {
+		t.Helper()
+		if err := a.db.QueuePush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		job, err := a.db.ClaimPush(ctx)
+		if err != nil || !job.Eligible || job.Kind != kind || job.ServerName != "Test VPS" {
+			t.Fatal("unexpected push", job.Kind, job.Eligible, job.ServerName, err)
+		}
+		if err = a.db.FinishPush(ctx, job, 201, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("host_offline")
+	at = at.Add(time.Minute)
+	save("")
+	count(admin, 1)
+	at = at.Add(time.Minute)
+	save("")
+	count(admin, 2)
+	count(user, 0)
+	push("host_recovered")
+	history, err := a.db.HostHistory(ctx, server, first.Add(-time.Minute))
+	if err != nil || len(history) != 7 || !history[1].Missing || history[1].Issue != "collection_failed" || history[5].ReceiveRate != nil || history[6].ReceiveRate == nil {
+		t.Fatalf("history or counter reset: %+v %v", history, err)
+	}
+	for _, who := range []identity{admin, user} {
+		r := request(a, "GET", "/api/traffic?period=month&server_id="+server, who, "")
+		requireStatus(t, r, 200)
+		var data store.Traffic
+		if err = json.Unmarshal(r.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		if who.user.Role == "admin" {
+			if len(data.Checks) != 4 || data.Checks[1].Issue != "collection_failed" || !data.Checks[1].At.Equal(first) {
+				t.Fatalf("timeline %+v", data.Checks)
+			}
+		} else if len(data.Checks) != 0 {
+			t.Fatal("host failures exposed to user")
+		}
+	}
+	admin.user.Role = "user"
+	count(admin, 0)
+}
+
+func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
+	ctx := context.Background()
+	a := testApp(t)
+	admin := account(t, a, "admin")
+	id := cryptobox.ID()
+	_, err := a.db.CreateServer(ctx, admin.user, store.Server{ID: id, Name: "Xray only", Hostname: "192.0.2.15", SSHPort: 22, SSHUser: "root", Fingerprint: "test"}, []byte("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.db.Pool.Exec(ctx, `INSERT INTO xray_nodes(server_id, identity, public_key, short_id, revision, applied, transport, domain) VALUES($1,'test','test','test',1,1,'xhttp','test.example')`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := a.db.NextMonitor(ctx)
+	if err != nil || candidate != id {
+		t.Fatal("Xray-only server missing from SSH monitor", err)
+	}
+	if _, err = a.db.NextProbe(ctx); err == nil {
+		t.Fatal("Xray server scheduled for AWG probe")
+	}
+	if err = a.db.Maintenance(ctx, admin.user, id, 60); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-20 * time.Minute)
+	poll := func(xray, site bool) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		if err := a.db.SaveObservation(ctx, id, telemetry.Sample{At: at, Xray: &xray, Site: &site}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 4 {
+		poll(false, false)
+	}
+	if err = a.db.Maintenance(ctx, admin.user, id, 0); err != nil {
+		t.Fatal(err)
+	}
+	poll(false, false)
+	poll(false, false)
+	at = at.Add(6 * time.Minute)
+	poll(true, false)
+	poll(true, false)
+	if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 0 {
+		t.Fatal("maintenance or polling gap opened incident", err)
+	}
+	poll(true, false)
+	poll(true, false)
+	notices, err := a.db.Inbox(ctx, admin.user)
+	if err != nil || len(notices) != 1 || notices[0].Kind != "host_offline" {
+		t.Fatal("missing Xray alert", err)
+	}
+	monitors, err := a.db.Monitors(ctx)
+	if err != nil || len(monitors) != 1 || monitors[0].Error != "site_stopped" || monitors[0].Latest.Missing {
+		t.Fatal("failed website confused with SSH failure", err)
+	}
+	poll(true, true)
+	poll(true, true)
+	if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 2 {
+		t.Fatal("missing Xray recovery", err)
+	}
+	data, err := a.db.Traffic(ctx, admin.user, store.TrafficFilter{ServerID: id, Since: at.Add(-time.Hour), Bucket: 900})
+	if err != nil || len(data.Checks) < 3 || data.Checks[0].Issue != "xray_stopped" || data.Checks[1].Issue != "unobserved" {
+		t.Fatalf("polling gap missing %+v: %v", data.Checks, err)
+	}
+}
+
+func TestMonitorSkipsRetiredServersButKeepsGatewayRoutes(t *testing.T) {
+	for _, route := range []string{"ready peer", "AWG gateway", "Xray gateway"} {
+		t.Run(route, func(t *testing.T) {
+			a, admin, id, w, _ := vpnSetup(t)
+			ctx := context.Background()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := a.db.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := deviceFor(t, a, admin, "Device")
+			profile := issueFor(t, a, admin, d)
+			applyJob(t, a, w, "")
+			requireStatus(t, request(a, "POST", "/api/push/subscription", admin, pushBody("https://fcm.googleapis.com/fcm/send/monitor")), 204)
+			exec("UPDATE vpn_preferences SET default_server_id=NULL")
+			exec("UPDATE profiles SET desired=false,state='revoking'")
+			if route == "Xray gateway" {
+				exec("INSERT INTO xray_nodes(server_id, identity, public_key, short_id, revision, applied, published) VALUES($1,'test','test','test',1,1,false)", id)
+			}
+			at := time.Now().UTC().Add(-8 * time.Minute)
+			fail := func() {
+				t.Helper()
+				at = at.Add(time.Minute)
+				if err := a.db.SaveObservation(ctx, id, telemetry.Sample{At: at}, "collection_failed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				fail()
+			}
+			exec("UPDATE profiles SET desired=true,state='pending'")
+			fail()
+			if _, err := a.db.NextMonitor(ctx); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal("missing backoff", err)
+			}
+			if _, err := a.db.NextProbe(ctx); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal("inactive probe", err)
+			}
+			if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 0 {
+				t.Fatal("alert for inactive server", err)
+			}
+			if route == "ready peer" {
+				exec("UPDATE profiles SET state='ready'")
+			} else {
+				exec(`INSERT INTO gateways(id,device_id,name,hostname,router_ip,ssh_port,ssh_user,host_key_fingerprint,host_key_policy,ssh_auth_method,encrypted_credential,encrypted_lan,created_by)
+ VALUES($1,$2,'test','192.0.2.21','192.0.2.22',22,'root','test','manual','key','test','test',$3)`, cryptobox.ID(), d, admin.user.ID)
+				if route == "AWG gateway" {
+					exec("UPDATE gateways SET applied_profile_id=$1", profile.ID)
+				} else {
+					exec("UPDATE gateways SET applied_xray_id=$1", id)
+				}
+			}
+			if candidate, err := a.db.NextMonitor(ctx); err != nil || candidate != id {
+				t.Fatal("active route should skip backoff", err)
+			}
+			fail()
+			fail()
+			if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 0 {
+				t.Fatal("prior errors counted on reactivation", err)
+			}
+			fail()
+			if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 1 {
+				t.Fatal("missing host alert", err)
+			}
+			if err := a.db.QueuePush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			exec("UPDATE gateways SET applied_profile_id=NULL,applied_xray_id=NULL")
+			exec("UPDATE profiles SET desired=false,state='revoking'")
+			if job, err := a.db.ClaimPush(ctx); err != nil || job.Eligible {
+				t.Fatal("pending alert not suppressed after retirement", err)
+			}
+		})
+	}
 }

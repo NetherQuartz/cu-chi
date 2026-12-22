@@ -19,4 +19,12 @@ if [ "$(docker inspect -f '{{ index .Config.Labels "io.cuchi.server" }}' cuchi-a
   [ -z "$handshakes" ] || printf '%s\n' "$handshakes" | awk '{print "HANDSHAKE " $1 " " $2}'
  else printf 'TUNNEL 0\n'; fi
 else printf 'TUNNEL 0\n'; fi
+# Only inspect running state and ownership. Never emit a container's environment.
+if [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xray"}}' cuchi-xray 2>/dev/null)" = "true $1" ] ||
+   [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xhttp"}}' cuchi-xray 2>/dev/null)" = "true $1" ]; then
+ printf 'XRAY 1\n'
+else printf 'XRAY 0\n'; fi
+if [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xhttp"}}' cuchi-site 2>/dev/null)" = "true $1" ]; then
+ printf 'SITE 1\n'
+else printf 'SITE 0\n'; fi
 printf 'END\n'

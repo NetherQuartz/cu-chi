@@ -84,7 +84,7 @@ func Client() *http.Client {
 	}}
 }
 
-type Context struct{ ActorNames, ServerName string }
+type Context struct{ ActorNames, ServerName, Operation string }
 
 // The delivery query supplies only labels visible to the recipient.
 // Bound labels and flatten controls; never attach credentials or diagnostics.
@@ -102,18 +102,50 @@ func pushLabel(value string, limit int) string {
 	return string(runes)
 }
 func Payload(id, kind, severity string, details ...Context) []byte {
-	body := map[string]string{"outage": "Обнаружена проблема с VPN. Подробности в личном кабинете.", "management": "Не удаётся проверить сервер. Откройте панель администратора.", "recovery": "Проверка VPN снова проходит успешно.", "awg_profile_update": "Изменились настройки AmneziaWG. Обновите профиль в личном кабинете.", "reminder": "Доступен новый основной сервер. Перевыпустите и импортируйте профили устройств.", "test": "Уведомления Củ Chi подключены.", "job_failed": "Изменение VPN не удалось применить. Откройте панель администратора."}[kind]
-	if len(details) > 0 && (kind == "job_failed" || kind == "management") {
-		if server := pushLabel(details[0].ServerName, 60); server != "" {
-			body = "Сервер: " + server + ". " + body
+	body := map[string]string{
+		"outage":             "Обнаружена проблема с VPN. Подробности в личном кабинете.",
+		"management":         "Не удаётся проверить сервер. Откройте панель администратора.",
+		"host_offline":       "Три проверки подряд не прошли. Проверьте SSH и контейнеры в панели.",
+		"host_recovered":     "Сервер снова проходит проверку мониторинга.",
+		"recovery":           "Проверка VPN снова проходит успешно.",
+		"awg_profile_update": "Изменились настройки AmneziaWG. Обновите профиль в личном кабинете.",
+		"reminder":           "Доступен новый основной сервер. Перевыпустите и импортируйте профили устройств.",
+		"test":               "Уведомления Củ Chi подключены.",
+		"job_failed":         "Задание не выполнено. Проверьте журнал в панели.",
+	}[kind]
+	title := "Củ Chi"
+	var detail Context
+	if len(details) > 0 {
+		detail = details[0]
+	}
+	switch kind {
+	case "host_offline":
+		title = "Сбой проверки VPS"
+	case "host_recovered":
+		title = "Связь с VPS восстановлена"
+	case "job_failed":
+		switch detail.Operation {
+		case "host_key_mismatch":
+			title = "Изменился SSH-ключ хоста"
+			body = "Подключение остановлено. Сверьте отпечаток через консоль провайдера."
+		case "check":
+			body = "Не удалось проверить SSH."
+		case "deploy":
+			body = "Не удалось развернуть AmneziaWG."
+		case "sync":
+			body = "Сервер не подтвердил изменения конфигурации AWG."
+		case "gateway":
+			body = "Не удалось выполнить задание на домашнем шлюзе."
 		}
-		if kind == "job_failed" {
-			if actor := pushLabel(details[0].ActorNames, 100); actor != "" {
-				body = "Запросили: " + actor + ". " + body
-			}
+		if actor := pushLabel(detail.ActorNames, 100); actor != "" {
+			body += " Запросили: " + actor + "."
 		}
 	}
-	title := "Củ Chi"
+	if kind == "job_failed" || kind == "management" || kind == "host_offline" || kind == "host_recovered" {
+		if server := pushLabel(detail.ServerName, 60); server != "" {
+			title += " · " + server
+		}
+	}
 	if kind == "xray_available" {
 		title = "Доступен новый Xray-сервер"
 		if len(details) > 0 {

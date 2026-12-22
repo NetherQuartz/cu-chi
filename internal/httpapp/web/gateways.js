@@ -1,35 +1,122 @@
 'use strict';
 Object.assign(actions, {'gateway.registered':'Шлюз добавлен','gateway.check_queued':'Запрошена проверка шлюза','gateway.deploy_queued':'Запрошено развёртывание шлюза'});
+let gatewayLoad=0,gatewaySnapshot;
+const gatewayChoices=new Map();
 async function loadGateways(){
- const [gateways,keys,profiles,vpn]=await Promise.all([api('/api/admin/gateways'),api('/api/admin/ssh-keys'),api('/api/profiles'),api('/api/vpn')]);
- const select=$('#gateway-form').elements.ssh_key_id, selected=select.value;select.replaceChildren();
- if(!keys.length){const o=node('option','','Добавьте ключ в разделе «Серверы»');o.value='';select.append(o);}
- for(const k of keys){const o=node('option','',k.name);o.value=k.id;select.append(o);}if(keys.some(k=>k.id===selected))select.value=selected;
- const list=$('#gateways');list.replaceChildren();$('#gateway-empty').hidden=gateways.length>0;
- for(const g of gateways){
-  const card=node('article','server-card'),top=node('div','card-top');
-  const labels={new:'Не настроен',queued:'В очереди',running:'Выполняется',checked:'SSH проверен',ready:'Применён',failed:'Ошибка'};
-  top.append(node('h3','',g.name),node('span','badge',labels[g.state]||g.state));card.append(top,node('p','server-address',`${g.ssh_user}@${g.hostname}:${g.ssh_port} · Keenetic ${g.router_ip}`));
-  const details=node('details');details.append(node('summary','','Отпечаток SSH-хоста'),node('code','',g.host_key_fingerprint));card.append(details);
-  const current=profiles.find(p=>p.device_id===g.device_id&&p.desired),busy=['queued','running'].includes(g.state);
-  if(current?.update_required)card.append(node('p','small','Изменилась маскировка AWG. Нажмите «Применить профиль на VM».'));
-  if(g.applied_server_name)card.append(node('p','small muted',`На VM применён профиль сервера «${g.applied_server_name}»`));
-  if(current?.state==='archived'){card.append(node('p','small',`${current.server_name} · версия ${current.revision}. Выпустите новый профиль шлюза.`));}
-  else if(current){card.append(node('p','small',`${current.server_name} · профиль ${current.revision} · ${current.state==='ready'?'готов на VPS':'применяется на VPS'}`));if(current.server_id!==vpn.server_id)card.append(node('p','form-error','Основной VPS изменился: выпустите новый профиль, затем примените его на VM.'));}
-  else card.append(node('p','small muted','Сначала выпустите отдельный профиль шлюза на основном VPS.'));
-  if(g.applied_profile_id && g.applied_profile_id!==g.current_profile_id)card.append(node('p','form-error','На VM остался прежний профиль. Примените текущий профиль после его готовности.'));
-  if(g.applied_at)card.append(node('p','small muted',`Туннель, DNS и HTTPS проверены при последнем успешном применении: ${dateLabel(g.applied_at)}. Это не текущий статус Keenetic.`));
-  if(g.error){const errors={gateway_dns_failed:'Не удалось получить ответ DNS через VPN после повторных проверок. Проверьте доступность VPS.',gateway_https_failed:'DNS через VPN работает, но HTTPS-проверка не прошла после повторных попыток.',gateway_egress_failed:'Не прошла проверка выхода в интернет через VPN.',runtime_start_failed:'Контейнер шлюза не подтвердил готовность. Проверьте его запуск на VM.'};card.append(node('p','form-error',errors[g.error]||g.error));}
-  if(busy)card.append(node('p','small muted',`Попытка ${g.attempts} из 3`));
-  const controls=node('div','card-actions');
-  const check=node('button','button secondary','Проверить SSH');check.disabled=busy;check.addEventListener('click',()=>gatewayAction(g.id,'check'));controls.append(check);
-  const issue=node('button','button secondary',current?'Обновить профиль VPS':'Выпустить профиль VPS');issue.disabled=busy||!vpn.available||current?.state==='pending';
-  issue.addEventListener('click',async()=>{if(current&&!confirm('Выпустить новый профиль шлюза? Старый будет отозван. После готовности примените новый профиль на VM; до этого VPN на Keenetic прервётся.'))return;issue.disabled=true;try{await api(`/api/devices/${g.device_id}/profiles`,{method:'POST'});await loadGateways();notify('Профиль выпускается на VPS');}catch(e){notify(e.message);}finally{issue.disabled=false;}});controls.append(issue);
-  const deploy=node('button','button primary',g.applied_at?'Применить профиль на VM':'Развернуть на VM');deploy.disabled=busy||current?.state!=='ready';deploy.addEventListener('click',()=>gatewayAction(g.id,'deploy'));controls.append(deploy);
-  const download=node('a','button secondary','Профиль для Keenetic');download.href=`/api/admin/gateways/${g.id}/keenetic.conf`;controls.append(download);card.append(controls,node('p','small muted','Профиль Keenetic импортируется один раз. При смене VPS обновляется только VM. Трафик шлюза виден в разделе «Статистика».'));list.append(card);
- }
+ const request=++gatewayLoad;
+ const [gateways,keys,profiles,vpn,xray]=await Promise.all(['/api/admin/gateways','/api/admin/ssh-keys','/api/profiles','/api/vpn','/api/admin/xray'].map(path=>api(path)));
+ if(request!==gatewayLoad||!adminView())return;
+ const select=$('#gateway-form').elements.ssh_key_id,selected=select.value;
+ select.replaceChildren();
+ if(!keys.length)select.append(new Option('Добавьте ключ в разделе «Серверы»',''));
+ for(const k of keys)select.append(new Option(k.name,k.id));
+ if(keys.some(k=>k.id===selected))select.value=selected;
+ const ids=new Set(gateways.map(g=>g.device_id));
+ const current=profiles.filter(p=>ids.has(p.device_id)&&p.desired);
+ const snapshot=JSON.stringify([gateways,current,vpn,xray]);
+ if(gatewaySnapshot===snapshot)return;
+ $('#gateway-empty').hidden=gateways.length>0;
+ updateInventory($('#gateways'),gateways,g=>gatewayCard(g,current.find(p=>p.device_id===g.device_id),vpn,xray));
+ gatewaySnapshot=snapshot;
 }
-async function gatewayAction(id,action){try{await api(`/api/admin/gateways/${id}/${action}`,{method:'POST'});await loadGateways();notify('Задание поставлено в очередь');}catch(e){notify(e.message);}}
+function gatewayCard(g,current,vpn,xray){
+ const card=node('article','device-card'),head=node('header','inventory-head'),name=node('div','identity');
+ const icon=node('span','platform-icon');
+ icon.append(node('span','os-logo os-gateway'));
+ icon.setAttribute('aria-hidden','true');
+ const busy=['queued','running'].includes(g.state);
+ const labels={new:'Не настроен',queued:'В очереди',running:'Выполняется',checked:'SSH проверен',ready:'Применён',failed:'Ошибка'};
+ name.append(node('h3','',g.name),node('p','muted small',`${g.hostname} → Keenetic ${g.router_ip}`));
+ head.append(icon,name,statusTag(labels[g.state]||g.state,busy?'progress':g.state==='failed'?'warning':g.state==='ready'?'positive':''));
+ card.append(head);
+ if(g.applied_at)card.append(node('p','small muted',`Применено ${dateLabel(g.applied_at)} · ${g.applied_xray_id?'Xray':'AmneziaWG'} · ${g.applied_server_name}`));
+ const sections=node('div','protocols');
+ sections.append(gatewayAwg(g,current,vpn,busy),gatewayXray(g,xray,busy));
+ card.append(sections);
+ if(g.error){
+  const errors={gateway_dns_failed:'DNS через VPN недоступен.',gateway_https_failed:'DNS работает, но HTTPS через VPN недоступен.',gateway_egress_failed:'Нет выхода в интернет через VPN.',runtime_start_failed:'Контейнер шлюза не запустился.',gateway_xray_not_ready:'Сервер Xray не подтвердил доступ для шлюза. Проверьте его состояние.'};
+  card.append(node('p','form-error',errors[g.error]||g.error));
+ }
+ const tools=node('div','card-actions');
+ const download=node('a','button secondary','Профиль для Keenetic');
+ download.href=`/api/admin/gateways/${g.id}/keenetic.conf`;
+ const check=actionButton('Проверить SSH',()=>gatewayAction(g,'check'));
+ check.disabled=busy;
+ tools.append(download,check);
+ card.append(tools,disclosure(`SSH · ${g.ssh_user}@${g.hostname}:${g.ssh_port}`,node('code','',g.host_key_fingerprint)));
+ return card;
+}
+function gatewayAwg(g,current,vpn,busy){
+ const active=!!g.applied_profile_id,ready=current?.state==='ready';
+ const moved=current&&vpn.available&&current.server_id!==vpn.server_id;
+ const applying=busy&&g.kind==='deploy'&&g.desired_profile_id;
+ const pending=current?.state==='pending'&&!moved;
+ const [label,tone]=applying?['Применение…','progress']:moved?['Перевыпустите','warning']:current?.needs_attention?['Проверьте VPS','warning']:
+  pending?['Выпуск…','progress']:current?.state==='archived'?['Архив']:
+  active&&ready&&current.id===g.applied_profile_id?['На VM','positive']:ready?['Профиль готов']:['Без профиля'];
+ const {box,info,controls}=protocolSection('AmneziaWG',label,tone);
+ if(current)info.append(node('p','small',`${current.server_name} · v${current.revision}`));
+ if(!current||moved)info.append(node('p','muted small',vpn.available?`Основной · ${vpn.server_name}`:'Нет основного сервера AWG'));
+ if(current?.update_required)info.append(node('p','small warning','Обновите профиль на VM.'));
+ if(ready){
+  const deploy=actionButton(active?'Применить на VM':'Включить AmneziaWG',()=>gatewayAction(g,'deploy'),active&&!current.update_required&&current.id===g.applied_profile_id?'secondary':'primary');
+  deploy.disabled=busy;
+  controls.append(deploy);
+ }
+ if(vpn.available&&!pending){
+  const issue=actionButton(current?'Перевыпустить':'Выпустить профиль',async()=>{
+   if(current&&!confirm(`Выпустить профиль на «${vpn.server_name}» и отозвать старый?${active?' До применения на VM соединение прервётся.':''}`))return;
+   await api(`/api/devices/${g.device_id}/profiles`,{method:'POST'});
+   await loadGateways();
+   notify('Профиль выпускается на VPS');
+  },!ready||moved?'primary':'secondary');
+  issue.disabled=busy;
+  controls.append(issue);
+ }
+ return box;
+}
+function gatewayXray(g,nodes,busy){
+ const services=nodes.filter(n=>n.published&&n.applied>0);
+ const applying=busy&&g.kind==='deploy'&&g.desired_xray_id;
+ const active=g.applied_xray_id;
+ const [label,tone]=applying?['Применение…','progress']:active?['На VM','positive']:['Не используется'];
+ const {box,info,controls}=protocolSection('Xray',label,tone);
+ if(!services.length){
+  info.append(node('p','muted small','Нет опубликованных серверов Xray'));
+  return box;
+ }
+ const select=node('select');
+ select.setAttribute('aria-label',`Сервер Xray · ${g.name}`);
+ const preferred=applying||gatewayChoices.get(g.id)||(g.state==='failed'&&g.desired_xray_id)||active;
+ for(const n of services){
+  const transport=n.transport==='xhttp'?'XHTTP':'REALITY';
+  select.append(new Option(`${n.name} · ${transport}`,n.id));
+ }
+ if(services.some(n=>n.id===preferred))select.value=preferred;
+ select.disabled=busy;
+ const deploy=actionButton('',()=>gatewayAction(g,'deploy',select.value));
+ const update=()=>{
+  const selected=services.find(n=>n.id===select.value);
+  const same=active===selected.id;
+  deploy.disabled=busy||!!selected.error||selected.applied!==selected.revision;
+  deploy.textContent=selected.error?'Ошибка на VPS':selected.applied!==selected.revision?'Настройка VPS…':same?'Применить на VM':'Включить Xray';
+  deploy.classList.toggle('primary',!same);
+  deploy.classList.toggle('secondary',same);
+ };
+ select.addEventListener('change',()=>{gatewayChoices.set(g.id,select.value);update();});
+ update();
+ info.append(select);
+ controls.append(deploy);
+ return box;
+}
+async function gatewayAction(g,action,server){
+ const changing=g.applied_at&&action==='deploy'&&(g.applied_xray_id||'')!==(server||'');
+ if(changing&&!confirm(`Переключить «${g.name}» на ${server?'Xray':'AmneziaWG'}? Связь кратко прервётся. Профиль Keenetic сохранится.`))return;
+ await api(`/api/admin/gateways/${g.id}/${action}`,{method:'POST',body:server?JSON.stringify({xray_server_id:server}):undefined});
+ gatewayChoices.delete(g.id);
+ await loadGateways();
+ notify('Задание поставлено в очередь');
+}
 function gatewayAuth(){
  const form=$('#gateway-form');for(const label of $$('[data-gateway-auth]',form)){const active=label.dataset.gatewayAuth===form.elements.ssh_auth_method.value;label.hidden=!active;const field=$('input,select,textarea',label);field.disabled=!active;field.required=active;if(!active&&field.tagName!=='SELECT')field.value='';}
  const manual=form.elements.host_key_policy.value==='manual';$('#gateway-fingerprint').hidden=!manual;form.elements.host_key_fingerprint.disabled=!manual;form.elements.host_key_fingerprint.required=manual;if(!manual)form.elements.host_key_fingerprint.value='';

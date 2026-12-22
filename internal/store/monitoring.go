@@ -4,26 +4,49 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
+
+	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/telemetry"
 	"github.com/jackc/pgx/v5"
-	"time"
 )
 
 type Monitor struct {
 	ServerID    string            `json:"server_id"`
 	AttemptedAt *time.Time        `json:"attempted_at"`
 	SucceededAt *time.Time        `json:"succeeded_at"`
+	FailedSince *time.Time        `json:"failed_since"`
+	Incident    bool              `json:"incident"`
 	Error       string            `json:"error"`
 	Failures    int               `json:"failures"`
 	Latest      *telemetry.Point  `json:"latest"`
 	History     []telemetry.Point `json:"history,omitempty"`
 }
 
+// Keep historical hosts observable for delayed revocations. Alert only for a
+// current service, a usable peer, or a gateway that still uses this server.
+const monitorActive = `(
+ EXISTS(SELECT 1 FROM vpn_preferences WHERE default_server_id=s.id)
+ OR EXISTS(SELECT 1 FROM profiles ap WHERE ap.server_id=s.id AND ap.desired AND ap.state='ready')
+ OR EXISTS(SELECT 1 FROM xray_nodes x WHERE x.server_id=s.id AND x.published AND x.applied>0)
+ OR EXISTS(SELECT 1 FROM gateways g LEFT JOIN profiles gp ON gp.id=g.applied_profile_id
+           WHERE g.applied_xray_id=s.id OR gp.server_id=s.id)
+)`
+
 func (s *Store) NextMonitor(ctx context.Context) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, `SELECT s.id::text FROM servers s LEFT JOIN monitor_state m ON m.server_id=s.id WHERE s.deleted_at IS NULL AND s.applied_generation>0 AND (m.attempted_at IS NULL OR m.attempted_at<now()-interval '60 seconds') AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.status IN ('queued','running')) ORDER BY m.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
+	err := s.Pool.QueryRow(ctx, `WITH candidates AS (
+ SELECT s.id,m.attempted_at,m.failures,`+monitorActive+` AS active
+ FROM servers s LEFT JOIN monitor_state m ON m.server_id=s.id WHERE s.deleted_at IS NULL
+ AND (s.applied_generation>0 OR EXISTS (SELECT 1 FROM xray_nodes x WHERE x.server_id=s.id AND x.applied>0))
+ AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.status IN ('queued','running'))
+ )
+ SELECT id::text FROM candidates WHERE attempted_at IS NULL OR attempted_at<now()-
+ CASE WHEN NOT active AND failures>=3 THEN interval '10 minutes' ELSE interval '60 seconds' END
+ ORDER BY active DESC, attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
 	return id, err
 }
+
 func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Sample, failure string) error {
 	// PostgreSQL timestamptz stores microseconds. Normalize before ordering and
 	// duplicate detection so retrying a nanosecond-resolution sample is a no-op.
@@ -33,39 +56,123 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 		return err
 	}
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `INSERT INTO monitor_state(server_id,attempted_at) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, v.At)
+	// Lock in the same order as Maintenance. An extra counter snapshot during
+	// reconciliation is useful for traffic accounting, not for issuing alerts.
+	var eligible, managementIncident, active bool
+	var transport string
+	err = tx.QueryRow(ctx, `SELECT s.deleted_at IS NULL AND (s.maintenance_until IS NULL OR s.maintenance_until<$2)
+ AND NOT EXISTS(SELECT 1 FROM jobs WHERE server_id=s.id AND status IN ('queued','running')),
+ `+monitorActive+`,
+ COALESCE((SELECT x.transport FROM xray_nodes x WHERE x.server_id=s.id AND x.applied>0),''),
+ EXISTS(SELECT 1 FROM health_state h WHERE h.server_id=s.id AND h.incident_id IS NOT NULL AND h.incident_kind IN ('management','host_key_mismatch','configuration'))
+ FROM servers s WHERE s.id=$1 FOR UPDATE`, id, v.At).Scan(&eligible, &active, &transport, &managementIncident)
+	if err != nil {
+		return err
+	}
+	insert, err := tx.Exec(ctx, `INSERT INTO monitor_state(server_id,attempted_at) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, v.At)
 	if err != nil {
 		return err
 	}
 	var oldRaw []byte
-	var last *time.Time
-	if err = tx.QueryRow(ctx, `SELECT sample,succeeded_at FROM monitor_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&oldRaw, &last); err != nil {
+	var last time.Time
+	var lastSuccess, since *time.Time
+	var failures, recoveries int
+	var wasActive bool
+	var incident string
+	err = tx.QueryRow(ctx, `SELECT sample,attempted_at,succeeded_at,failed_since,failures,recoveries,was_active,COALESCE(incident_id::text,'')
+ FROM monitor_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&oldRaw, &last, &lastSuccess, &since, &failures, &recoveries, &wasActive, &incident)
+	if err != nil {
 		return err
 	}
-	if last != nil && !v.At.After(*last) {
+	if insert.RowsAffected() == 0 && !v.At.After(last) {
 		return nil
 	}
-	if failure != "" {
-		_, err = tx.Exec(ctx, `UPDATE monitor_state SET attempted_at=$2,error=$3,failures=LEAST(failures+1,1000) WHERE server_id=$1`, id, v.At, failure)
-		if err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}
+	missed := lastSuccess == nil || !lastSuccess.Equal(last)
 	var previous *telemetry.Sample
-	if len(oldRaw) > 0 {
+	if !missed && len(oldRaw) > 0 {
 		previous = new(telemetry.Sample)
 		if err = json.Unmarshal(oldRaw, previous); err != nil {
 			return err
 		}
 	}
 	point := telemetry.Between(v, previous)
+	switch {
+	case failure != "":
+		point = telemetry.Point{Sample: telemetry.Sample{At: v.At}, Issue: failure, Missing: true}
+	case transport != "" && v.Xray != nil && !*v.Xray:
+		point.Issue = "xray_stopped"
+	case transport == "xhttp" && v.Site != nil && !*v.Site:
+		point.Issue = "site_stopped"
+	}
 	raw, err := json.Marshal(point)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO host_samples(server_id,at,point) VALUES($1,$2,$3)`, id, v.At, raw); err != nil {
 		return err
+	}
+
+	// Do not infer outages or recovery from missed checks. Preserve any open
+	// incident across a worker restart, long deployment or maintenance window.
+	if !active {
+		incident = ""
+	}
+	if !eligible || active != wasActive || (active && v.At.Sub(last) > 5*time.Minute) {
+		failures, recoveries, since = 0, 0, nil
+	}
+	if eligible && point.Issue != "" {
+		if since == nil {
+			since = &v.At
+		}
+		failures, recoveries = min(1000, failures+1), 0
+		if active && failures >= 3 && incident == "" && !(managementIncident && point.Missing) {
+			incident = cryptobox.ID()
+			_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id)
+ SELECT id,$2,'host_offline','warning',$1,$3 FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", incident)
+			if err != nil {
+				return err
+			}
+		}
+	} else if eligible {
+		failures, since = 0, nil
+		if incident != "" {
+			recoveries++
+			if recoveries >= 2 {
+				_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id)
+ SELECT n.user_id,$2,'host_recovered','info',$1,$3 FROM notifications n JOIN users u ON u.id=n.user_id
+ WHERE n.incident_id=$3 AND n.kind='host_offline' AND u.role='admin' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.Exec(ctx, `UPDATE notifications SET expires_at=LEAST(expires_at,$2) WHERE incident_id=$1 AND kind='host_offline'`, incident, v.At); err != nil {
+					return err
+				}
+				recoveries, incident = 0, ""
+			}
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE monitor_state SET attempted_at=$2,error=$3,failures=$4,failed_since=$5,
+ incident_id=NULLIF($6,'')::uuid,recoveries=$7,
+ succeeded_at=CASE WHEN $8 THEN succeeded_at ELSE $2 END,
+ sample=CASE WHEN $8 THEN sample ELSE $9 END,was_active=$10 WHERE server_id=$1`, id, v.At, point.Issue, failures, since, incident, recoveries, point.Missing, raw, active)
+	if err != nil {
+		return err
+	}
+	if point.Missing {
+		return tx.Commit(ctx)
+	}
+	if err = savePeerTraffic(ctx, tx, id, v, missed); err != nil {
+		return err
+	}
+	if err = retryDeviceRemoval(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func savePeerTraffic(ctx context.Context, tx pgx.Tx, id string, v telemetry.Sample, missed bool) error {
+	if len(v.Peers) == 0 {
+		return nil
 	}
 	// Public keys are resolved against this server only; synthetic/unknown peers are ignored.
 	type owner struct{ profile, device, user, name string }
@@ -103,7 +210,7 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 		}
 		currentEpoch := v.Boot + ":" + v.Epoch
 		up, down, gap := telemetry.Delta(p.RX, p.TX, rx, txBytes, !missing && epoch == currentEpoch)
-		gap = gap || v.At.Sub(at) > 3*time.Minute
+		gap = gap || missed || v.At.Sub(at) > 3*time.Minute
 		var handshake *time.Time
 		if p.Handshake > 0 {
 			h := time.Unix(p.Handshake, 0).UTC()
@@ -119,13 +226,11 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 			return err
 		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE monitor_state SET attempted_at=$2,succeeded_at=$2,error='',failures=0,sample=$3 WHERE server_id=$1`, id, v.At, raw); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
+
 func (s *Store) Monitors(ctx context.Context) ([]Monitor, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,m.attempted_at,m.succeeded_at,COALESCE(m.error,''),COALESCE(m.failures,0),m.sample FROM servers s LEFT JOIN monitor_state m ON s.id=m.server_id ORDER BY s.created_at`)
+	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,m.attempted_at,m.succeeded_at,m.failed_since,m.incident_id IS NOT NULL,COALESCE(m.error,''),COALESCE(m.failures,0),m.sample FROM servers s LEFT JOIN monitor_state m ON s.id=m.server_id ORDER BY s.created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +239,7 @@ func (s *Store) Monitors(ctx context.Context) ([]Monitor, error) {
 	for rows.Next() {
 		var m Monitor
 		var raw []byte
-		if err = rows.Scan(&m.ServerID, &m.AttemptedAt, &m.SucceededAt, &m.Error, &m.Failures, &raw); err != nil {
+		if err = rows.Scan(&m.ServerID, &m.AttemptedAt, &m.SucceededAt, &m.FailedSince, &m.Incident, &m.Error, &m.Failures, &raw); err != nil {
 			return nil, err
 		}
 		if len(raw) > 0 {
@@ -218,7 +323,16 @@ type TrafficPoint struct {
 	Gaps     int       `json:"gaps"`
 	Samples  int       `json:"samples"`
 }
+
+// Only admins filtering by a specific server see management observations.
+// Send transitions, not every minute's host counters for a whole month.
+type HostCheck struct {
+	At    time.Time `json:"at"`
+	Issue string    `json:"issue,omitempty"`
+}
 type Traffic struct {
+	Checks  []HostCheck    `json:"checks,omitempty"`
+	Until   time.Time      `json:"until"`
 	Rows    []TrafficRow   `json:"rows"`
 	History []TrafficPoint `json:"history"`
 	Since   time.Time      `json:"since"`
@@ -228,7 +342,7 @@ type Traffic struct {
 const trafficWhere = ` WHERE ($2 OR t.user_id=$1::uuid) AND ($3='' OR t.user_id=NULLIF($3,'')::uuid) AND ($4='' OR t.device_id=NULLIF($4,'')::uuid) AND ($5='' OR t.server_id=NULLIF($5,'')::uuid) `
 
 func (s *Store) Traffic(ctx context.Context, u User, f TrafficFilter) (Traffic, error) {
-	out := Traffic{Rows: []TrafficRow{}, History: []TrafficPoint{}, Since: f.Since, Bucket: f.Bucket}
+	out := Traffic{Until: time.Now(), Rows: []TrafficRow{}, History: []TrafficPoint{}, Since: f.Since, Bucket: f.Bucket}
 	args := []any{u.ID, u.Role == "admin", f.UserID, f.DeviceID, f.ServerID, f.Since}
 	rows, err := s.Pool.Query(ctx, `SELECT t.user_id::text,u.username,t.device_id::text,t.device_name,t.server_id::text,s.display_name,s.country_code,s.city,t.upload,t.download,t.first_at,t.last_at,t.handshake,COALESCE(sum(p.upload),0)::bigint,COALESCE(sum(p.download),0)::bigint,count(*) FILTER(WHERE p.gap)::int,(SELECT CASE WHEN NOT x.gap AND x.seconds>0 AND x.at>now()-interval '3 minutes' THEN x.upload/x.seconds END FROM traffic_samples x WHERE x.device_id=t.device_id AND x.server_id=t.server_id ORDER BY x.at DESC LIMIT 1),(SELECT CASE WHEN NOT x.gap AND x.seconds>0 AND x.at>now()-interval '3 minutes' THEN x.download/x.seconds END FROM traffic_samples x WHERE x.device_id=t.device_id AND x.server_id=t.server_id ORDER BY x.at DESC LIMIT 1) FROM traffic_totals t JOIN users u ON u.id=t.user_id JOIN servers s ON s.id=t.server_id LEFT JOIN traffic_samples p ON p.device_id=t.device_id AND p.server_id=t.server_id AND p.at>=$6`+trafficWhere+` GROUP BY t.device_id,t.server_id,u.username,s.display_name,s.country_code,s.city ORDER BY t.last_at DESC`, args...)
 	if err != nil {
@@ -260,7 +374,31 @@ func (s *Store) Traffic(ctx context.Context, u User, f TrafficFilter) (Traffic, 
 		}
 		out.History = append(out.History, p)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil || u.Role != "admin" || f.ServerID == "" {
+		return out, err
+	}
+	checks, err := s.Pool.Query(ctx, `WITH history AS (
+ SELECT at, COALESCE(point->>'issue','') AS issue,
+ lag(at) OVER w AS prev, lag(COALESCE(point->>'issue','')) OVER w AS prev_issue, lead(at) OVER w AS next
+ FROM host_samples WHERE server_id=$1 AND at>=$2 WINDOW w AS (ORDER BY at)
+ )
+ SELECT at,issue,prev FROM history WHERE issue IS DISTINCT FROM prev_issue OR at>prev+interval '3 minutes' OR next IS NULL ORDER BY at`, f.ServerID, f.Since)
+	if err != nil {
+		return out, err
+	}
+	defer checks.Close()
+	for checks.Next() {
+		var c HostCheck
+		var previous *time.Time
+		if err = checks.Scan(&c.At, &c.Issue, &previous); err != nil {
+			return out, err
+		}
+		if previous != nil && c.At.Sub(*previous) > 3*time.Minute {
+			out.Checks = append(out.Checks, HostCheck{At: previous.Add(time.Minute), Issue: "unobserved"})
+		}
+		out.Checks = append(out.Checks, c)
+	}
+	return out, checks.Err()
 }
 
 type Service struct {

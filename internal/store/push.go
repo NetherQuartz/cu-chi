@@ -94,6 +94,16 @@ func (s *Store) TestPush(ctx context.Context, u User, hash string) error {
 // immediately before sending. Groups are refreshed at OIDC login, as for sessions.
 const pushEligible = `(n.target_subscription_id IS NULL OR n.target_subscription_id=b.id) AND u.role<>'denied' AND n.expires_at>now() AND n.read_at IS NULL AND
  CASE n.kind WHEN 'management' THEN u.role='admin' AND COALESCE(p.operations,true)
+ WHEN 'host_offline' THEN u.role='admin' AND COALESCE(p.operations,true)
+   AND EXISTS(SELECT 1 FROM monitor_state m JOIN servers s ON s.id=m.server_id
+    WHERE m.server_id=n.server_id AND m.incident_id=n.incident_id AND m.error<>'' AND m.failures>=3
+    AND m.attempted_at>now()-interval '5 minutes' AND s.deleted_at IS NULL AND ` + monitorActive + ` AND (s.maintenance_until IS NULL OR s.maintenance_until<now()))
+ WHEN 'host_recovered' THEN u.role='admin' AND COALESCE(p.operations,true) AND COALESCE(p.recovery,true)
+   AND EXISTS(SELECT 1 FROM monitor_state m JOIN servers s ON s.id=m.server_id
+    WHERE m.server_id=n.server_id AND m.incident_id IS NULL AND m.error='' AND m.succeeded_at>now()-interval '5 minutes'
+    AND s.deleted_at IS NULL AND ` + monitorActive + ` AND (s.maintenance_until IS NULL OR s.maintenance_until<now()))
+   AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
+    WHERE prior.user_id=u.id AND prior.incident_id=n.incident_id AND prior.kind='host_offline' AND delivered.status='accepted' AND delivered.subscription_id=b.id)
  WHEN 'job_failed' THEN u.role='admin' AND COALESCE(p.operations,true) AND n.operation<>'migration_cleanup'
  WHEN 'outage' THEN COALESCE(p.outages,true) AND (u.role='admin' OR EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))
  WHEN 'recovery' THEN COALESCE(p.recovery,true) AND EXISTS(SELECT 1 FROM health_state h WHERE h.server_id=n.server_id AND h.incident_id IS NULL AND h.result='ok' AND h.attempted_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id WHERE prior.user_id=u.id AND prior.incident_id=n.incident_id AND prior.kind IN ('outage','management') AND delivered.status='accepted') AND (u.role='admin' OR EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))
@@ -111,7 +121,7 @@ func (s *Store) QueuePush(ctx context.Context) error {
 type PushJob struct {
 	ID                                                    int64
 	Lease, SubscriptionID, NotificationID, Kind, Severity string
-	ActorNames, ServerName                                string
+	ActorNames, ServerName, Operation                     string
 	Encrypted                                             []byte
 	Expires                                               time.Time
 	Attempts                                              int
@@ -121,7 +131,7 @@ type PushJob struct {
 func (s *Store) ClaimPush(ctx context.Context) (PushJob, error) {
 	var j PushJob
 	lease := cryptobox.ID()
-	err := s.Pool.QueryRow(ctx, `WITH candidate AS (SELECT id FROM push_outbox WHERE status IN ('pending','sending') AND next_at<=now() ORDER BY next_at,id FOR UPDATE SKIP LOCKED LIMIT 1), claimed AS (UPDATE push_outbox SET status='sending',attempts=attempts+1,lease=$1,next_at=now()+interval '2 minutes' WHERE id=(SELECT id FROM candidate) RETURNING *) SELECT c.id,c.lease::text,b.id::text,n.id::text,n.kind,n.severity,b.encrypted_subscription,n.expires_at,c.attempts,(`+pushEligible+`),CASE WHEN u.role='admin' AND n.kind='job_failed' THEN n.actor_names ELSE '' END,CASE WHEN n.kind='xray_available' OR (u.role='admin' AND n.kind IN ('job_failed','management')) THEN COALESCE((SELECT display_name FROM servers WHERE id=n.server_id),(SELECT name FROM gateways WHERE id=n.gateway_id),'') ELSE '' END FROM claimed c JOIN push_subscriptions b ON b.id=c.subscription_id JOIN notifications n ON n.id=c.notification_id JOIN users u ON u.id=n.user_id LEFT JOIN notification_preferences p ON p.user_id=u.id`, lease).Scan(&j.ID, &j.Lease, &j.SubscriptionID, &j.NotificationID, &j.Kind, &j.Severity, &j.Encrypted, &j.Expires, &j.Attempts, &j.Eligible, &j.ActorNames, &j.ServerName)
+	err := s.Pool.QueryRow(ctx, `WITH candidate AS (SELECT id FROM push_outbox WHERE status IN ('pending','sending') AND next_at<=now() ORDER BY next_at,id FOR UPDATE SKIP LOCKED LIMIT 1), claimed AS (UPDATE push_outbox SET status='sending',attempts=attempts+1,lease=$1,next_at=now()+interval '2 minutes' WHERE id=(SELECT id FROM candidate) RETURNING *) SELECT c.id,c.lease::text,b.id::text,n.id::text,n.kind,n.severity,b.encrypted_subscription,n.expires_at,c.attempts,(`+pushEligible+`),CASE WHEN u.role='admin' AND n.kind='job_failed' THEN n.actor_names ELSE '' END,CASE WHEN n.kind='xray_available' OR (u.role='admin' AND n.kind IN ('job_failed','management','host_offline','host_recovered')) THEN COALESCE((SELECT display_name FROM servers WHERE id=n.server_id),(SELECT name FROM gateways WHERE id=n.gateway_id),'') ELSE '' END,CASE WHEN n.kind='job_failed' AND n.gateway_id IS NOT NULL THEN 'gateway' ELSE n.operation END FROM claimed c JOIN push_subscriptions b ON b.id=c.subscription_id JOIN notifications n ON n.id=c.notification_id JOIN users u ON u.id=n.user_id LEFT JOIN notification_preferences p ON p.user_id=u.id`, lease).Scan(&j.ID, &j.Lease, &j.SubscriptionID, &j.NotificationID, &j.Kind, &j.Severity, &j.Encrypted, &j.Expires, &j.Attempts, &j.Eligible, &j.ActorNames, &j.ServerName, &j.Operation)
 	return j, err
 }
 func (s *Store) FinishPush(ctx context.Context, j PushJob, code int, skip bool) error {

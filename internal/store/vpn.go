@@ -31,16 +31,17 @@ type Profile struct {
 	EncryptedKeys     []byte    `json:"-"`
 }
 type Job struct {
-	ServerName string    `json:"server_name,omitempty"`
-	RunToken   string    `json:"-"`
-	ID         string    `json:"id"`
-	ServerID   string    `json:"server_id"`
-	Kind       string    `json:"kind"`
-	Status     string    `json:"status"`
-	Stage      string    `json:"stage"`
-	Attempts   int       `json:"attempts"`
-	Error      string    `json:"error"`
-	CreatedAt  time.Time `json:"created_at"`
+	MigrationOnly bool      `json:"migration_only"`
+	ServerName    string    `json:"server_name,omitempty"`
+	RunToken      string    `json:"-"`
+	ID            string    `json:"id"`
+	ServerID      string    `json:"server_id"`
+	Kind          string    `json:"kind"`
+	Status        string    `json:"status"`
+	Stage         string    `json:"stage"`
+	Attempts      int       `json:"attempts"`
+	Error         string    `json:"error"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 type Target struct {
 	Server
@@ -61,24 +62,6 @@ func vpnTx(ctx context.Context, s *Store) (pgx.Tx, error) {
 	}
 	return tx, nil
 }
-func enqueue(ctx context.Context, tx pgx.Tx, serverID, actor, kind string) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO jobs(server_id,created_by,kind) VALUES($1,$2,$3)
- ON CONFLICT(server_id) WHERE status='queued' DO UPDATE SET kind=CASE WHEN jobs.kind='deploy' OR excluded.kind='deploy' THEN 'deploy' WHEN jobs.kind='sync' OR excluded.kind='sync' THEN 'sync' ELSE 'check' END, run_after=now(), attempts=0,error='' RETURNING id::text`, serverID, actor, kind).Scan(&id)
-	if err == nil {
-		_, err = tx.Exec(ctx, `INSERT INTO job_actors(job_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, actor)
-	}
-	return id, err
-}
-
-// A migration cleanup cannot install a new peer on this server. Keep revocation
-// unconfirmed, but distinguish it from a failed installation on the replacement.
-// Explicit revocation without a replacement and mixed install/remove jobs still alert.
-const migrationCleanupSQL = `s.egress_mode=s.applied_egress_mode AND s.id<>(SELECT default_server_id FROM vpn_preferences)
- AND EXISTS(SELECT 1 FROM profiles p WHERE p.server_id=s.id AND p.state='revoking')
- AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.server_id=s.id AND p.desired AND p.state='pending')
- AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.server_id=s.id AND p.state='revoking'
-   AND NOT EXISTS(SELECT 1 FROM profiles replacement WHERE replacement.device_id=p.device_id AND replacement.desired AND replacement.server_id<>s.id))`
 
 func (s *Store) QueueServer(ctx context.Context, u User, id, kind, endpoint string, port int, settings []byte) (string, error) {
 	tx, err := vpnTx(ctx, s)
@@ -181,9 +164,10 @@ func (s *Store) Issue(ctx context.Context, u User, p Profile) (Profile, error) {
 	if next >= 65534 {
 		return p, ErrConflict
 	}
-	// Refuse repeated clicks while the same device has an unapplied revision.
+	// Block duplicate issuance only on this target. An unreachable former default
+	// must not strand the device. Its pending key will be marked revoking below.
 	var pending bool
-	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM profiles WHERE device_id=$1 AND desired AND state='pending')", deviceID).Scan(&pending)
+	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM profiles WHERE device_id=$1 AND server_id=$2 AND desired AND state='pending')", deviceID, p.ServerID).Scan(&pending)
 	if err != nil {
 		return p, err
 	}
@@ -227,7 +211,7 @@ func (s *Store) Issue(ctx context.Context, u User, p Profile) (Profile, error) {
 		if _, err = tx.Exec(ctx, "UPDATE servers SET desired_generation=desired_generation+1 WHERE id=$1", id); err != nil {
 			return p, err
 		}
-		if _, err = enqueue(ctx, tx, id, u.ID, "sync"); err != nil {
+		if _, err = enqueueJob(ctx, tx, id, u.ID, "sync", id != p.ServerID); err != nil {
 			return p, err
 		}
 	}
@@ -344,7 +328,7 @@ func (s *Store) Target(ctx context.Context, id string) (Target, error) {
 	return t, tx.Commit(ctx)
 }
 func (s *Store) Jobs(ctx context.Context) ([]Job, error) {
-	rows, err := s.Pool.Query(ctx, "SELECT j.id::text,j.server_id::text,j.kind,j.status,j.stage,j.attempts,j.error,j.created_at,s.display_name FROM jobs j JOIN servers s ON s.id=j.server_id ORDER BY j.created_at DESC LIMIT 100")
+	rows, err := s.Pool.Query(ctx, "SELECT j.id::text,j.server_id::text,j.kind,j.status,j.stage,j.attempts,j.error,j.created_at,s.display_name,j.migration_only FROM jobs j JOIN servers s ON s.id=j.server_id ORDER BY j.created_at DESC LIMIT 100")
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +336,7 @@ func (s *Store) Jobs(ctx context.Context) ([]Job, error) {
 	out := []Job{}
 	for rows.Next() {
 		var j Job
-		if err = rows.Scan(&j.ID, &j.ServerID, &j.Kind, &j.Status, &j.Stage, &j.Attempts, &j.Error, &j.CreatedAt, &j.ServerName); err != nil {
+		if err = rows.Scan(&j.ID, &j.ServerID, &j.Kind, &j.Status, &j.Stage, &j.Attempts, &j.Error, &j.CreatedAt, &j.ServerName, &j.MigrationOnly); err != nil {
 			return nil, err
 		}
 		out = append(out, j)
@@ -361,7 +345,7 @@ func (s *Store) Jobs(ctx context.Context) ([]Job, error) {
 }
 func (s *Store) Claim(ctx context.Context) (Job, error) {
 	var j Job
-	err := s.Pool.QueryRow(ctx, `UPDATE jobs SET status='running',stage='connecting',started_at=now(),attempts=attempts+1,run_token=gen_random_uuid() WHERE id=(SELECT id FROM jobs WHERE status='queued' AND run_after<=now() ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id::text,server_id::text,kind,attempts,run_token::text`).Scan(&j.ID, &j.ServerID, &j.Kind, &j.Attempts, &j.RunToken)
+	err := s.Pool.QueryRow(ctx, `UPDATE jobs SET status='running',stage='connecting',started_at=now(),attempts=attempts+1,run_token=gen_random_uuid() WHERE id=(SELECT id FROM jobs WHERE status='queued' AND run_after<=now() ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id::text,server_id::text,kind,attempts,run_token::text,migration_only`).Scan(&j.ID, &j.ServerID, &j.Kind, &j.Attempts, &j.RunToken, &j.MigrationOnly)
 	return j, err
 }
 func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) error {
@@ -382,24 +366,28 @@ func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) err
 	if failure != "" {
 		// Retry transient failures, then leave a visible failed job for manual retry.
 		status := "failed"
+		hostMismatch := failure == "SSH host key fingerprint mismatch"
 		var pending bool
-		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM jobs WHERE server_id=$1 AND status='queued')", j.ServerID).Scan(&pending); err != nil {
-			return err
+		if !hostMismatch {
+			pending, err = mergeUnfinishedJobs(ctx, tx, j.ID)
+			if err != nil {
+				return err
+			}
+			if j.Attempts < 3 && !pending {
+				status = "queued"
+			}
 		}
-		if j.Attempts < 3 && !pending {
-			status = "queued"
-		}
-		_, err = tx.Exec(ctx, "UPDATE jobs SET status=$2,stage=$2,error=$3,finished_at=now(),run_after=now()+interval '30 seconds' WHERE id=$1", j.ID, status, failure)
+		var cleanup bool
+		err = tx.QueryRow(ctx, `UPDATE jobs j SET status=$2,stage=$2,error=$3,finished_at=now(),
+ run_after=now()+interval '30 seconds' WHERE id=$1 RETURNING `+migrationFailureSQL, j.ID, status, failure).Scan(&cleanup)
 		if err != nil {
 			return err
 		}
 		if status == "failed" && !pending {
 			severity, operation := "warning", j.Kind
-			var cleanup bool
-			if err = tx.QueryRow(ctx, `SELECT COALESCE((`+migrationCleanupSQL+`),false) FROM servers s WHERE s.id=$1`, j.ServerID).Scan(&cleanup); err != nil {
-				return err
-			}
-			if j.Kind == "sync" && cleanup && (failure == "SSH connection failed" || failure == "SSH operation timed out or cancelled") {
+			if hostMismatch {
+				operation = "host_key_mismatch"
+			} else if cleanup {
 				severity, operation = "info", "migration_cleanup"
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,actor_names,operation)
@@ -417,9 +405,15 @@ func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) err
 		}
 		if j.Kind == "check" {
 			_, err = tx.Exec(ctx, "UPDATE servers SET checked_at=now(),vpn_error='',vpn_state=CASE WHEN vpn_state='new' THEN 'checked' ELSE vpn_state END WHERE id=$1", j.ServerID)
+			if err == nil {
+				err = retryDeviceRemoval(ctx, tx, j.ServerID)
+			}
 		} else {
 			_, err = tx.Exec(ctx, "UPDATE servers SET vpn_state='ready',vpn_error='',applied_generation=$2,applied_egress_mode=$3,checked_at=now() WHERE id=$1", j.ServerID, t.Generation, t.EgressMode)
 			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, "DELETE FROM pending_device_removals WHERE server_id=$1 AND generation<=$2", j.ServerID, t.Generation); err != nil {
 				return err
 			}
 			for _, p := range t.Profiles {

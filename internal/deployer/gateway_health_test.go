@@ -35,7 +35,7 @@ func TestGatewayEgressWarmup(t *testing.T) {
  return 0
 }
 sleep() { :; }
-` + gatewayHealthWait + "\nwait_for_gateway_egress"
+` + gatewayHealthWait + "\nwait_for_gateway_egress docker exec cuchi-gateway /usr/local/bin/cuchi-gateway-healthcheck"
 			cmd := exec.Command("/bin/bash", "-c", script)
 			cmd.Env = append(os.Environ(), "COUNTER="+counter, "FAILURES="+strconv.Itoa(tt.failures), "REASON="+tt.reason)
 			out, err := cmd.CombinedOutput()

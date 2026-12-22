@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/NetherQuartz/cu-chi/internal/gateway"
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 )
 
 func main() {
@@ -48,11 +50,22 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("cannot read /config/uplink.conf")
 		}
-		uplink, err := gateway.ParseUplink(string(data))
-		if err != nil {
-			return err
+		var uplink gateway.Uplink
+		filename := "uplink.conf"
+		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+			config, err := xray.GatewayConfig(data)
+			if err != nil {
+				return err
+			}
+			filename = "xray.json"
+			uplink = gateway.Uplink{Config: string(config), Address: "198.18.0.1/32"}
+		} else {
+			uplink, err = gateway.ParseUplink(string(data))
+			if err != nil {
+				return err
+			}
 		}
-		for name, data := range map[string]string{"uplink.conf": uplink.Config, "uplink-address": uplink.Address} {
+		for name, data := range map[string]string{filename: uplink.Config, "uplink-address": uplink.Address} {
 			if err := os.WriteFile(filepath.Join("/run", name), []byte(data), 0600); err != nil {
 				return fmt.Errorf("cannot prepare uplink")
 			}

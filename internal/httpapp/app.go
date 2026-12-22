@@ -152,7 +152,7 @@ func (a *App) Handler() http.Handler {
 	}))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "Не найдено") })
 	assets, _ := fs.Sub(web, "web")
-	for _, path := range []string{"/{$}", "/app.js", "/hardening.js", "/xray.js", "/egress.js", "/session-activity.js", "/monitoring.js", "/notifications.js", "/gateways.js", "/sw.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/badge-96.png", "/countries.json", "/app.css", "/icon.svg", "/bell.svg", "/platform-ios.svg", "/platform-android.svg", "/platform-windows.svg", "/platform-macos.svg", "/platform-linux.svg", "/platform-gateway.svg"} {
+	for _, path := range []string{"/{$}", "/app.js", "/inventory.js", "/inventory.css", "/monitoring.css", "/hardening.js", "/xray.js", "/egress.js", "/session-activity.js", "/monitoring.js", "/notifications.js", "/gateways.js", "/sw.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/badge-96.png", "/countries.json", "/app.css", "/icon.svg", "/bell.svg", "/platform-ios.svg", "/platform-android.svg", "/platform-windows.svg", "/platform-macos.svg", "/platform-linux.svg", "/platform-gateway.svg"} {
 		mux.Handle("GET "+path, http.FileServerFS(assets))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +253,12 @@ func (a *App) deleteDevice(w http.ResponseWriter, r *http.Request, s store.Sessi
 		apiError(w, 404, "Устройство не найдено")
 		return
 	}
-	err := a.db.DeleteDevice(r.Context(), s.User, id)
+	local := r.URL.Query().Get("local") == "true"
+	pending, err := a.db.RemoveDevice(r.Context(), s.User, id, local)
+	if errors.Is(err, store.ErrConflict) && local {
+		apiError(w, 409, "Шлюз нельзя удалить через список устройств")
+		return
+	}
 	if errors.Is(err, store.ErrConflict) {
 		apiError(w, 409, "Сначала отзовите все профили и дождитесь подтверждения серверов")
 		return
@@ -264,6 +269,10 @@ func (a *App) deleteDevice(w http.ResponseWriter, r *http.Request, s store.Sessi
 	}
 	if err != nil {
 		a.failure(w, err)
+		return
+	}
+	if local && pending {
+		jsonResponse(w, 202, map[string]bool{"pending": true})
 		return
 	}
 	w.WriteHeader(204)

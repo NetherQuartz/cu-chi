@@ -36,6 +36,8 @@ jobs:
           cache: true
       - name: Check formatting
         run: test -z "$(gofmt -l cmd internal)"
+      - name: Check embedded JavaScript
+        run: for file in internal/httpapp/web/*.js tests/*.cjs; do node --check "$file"; done
       - name: Test browser session activity
         run: node tests/session-activity.cjs
       - run: go vet ./...
@@ -99,7 +101,7 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha,scope=awg
           cache-to: type=gha,scope=gateway,mode=max
-      - name: Test WG to AWG forwarding, DNS, MTU and fail-closed recovery
+      - name: Test WG to AWG and Xray forwarding, DNS, MTU and fail-closed recovery
         env:
           AWG_TEST_IMAGE: cuchi-awg:test
           GATEWAY_TEST_IMAGE: cuchi-gateway:test

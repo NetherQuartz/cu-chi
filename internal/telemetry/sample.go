@@ -22,10 +22,14 @@ type Sample struct {
 	TX          int64   `json:"tx"`
 	Uptime      float64 `json:"uptime"`
 	Tunnel      bool    `json:"tunnel"`
+	Xray        *bool   `json:"xray,omitempty"`
+	Site        *bool   `json:"site,omitempty"`
 	Peers       []Peer  `json:"-"`
 }
 type Point struct {
 	Sample
+	Issue       string   `json:"issue,omitempty"`
+	Missing     bool     `json:"missing,omitempty"`
 	CPUPercent  *float64 `json:"cpu_percent"`
 	ReceiveRate *float64 `json:"receive_rate"`
 	SendRate    *float64 `json:"send_rate"`

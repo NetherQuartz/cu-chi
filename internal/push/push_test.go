@@ -96,3 +96,20 @@ func TestXrayAvailabilityPayload(t *testing.T) {
 		t.Fatal("unexpected actor in family announcement")
 	}
 }
+
+func TestAdministratorIncidentAndOperationMessages(t *testing.T) {
+	for _, tc := range []struct{ kind, operation, phrase string }{
+		{"host_offline", "", "Три проверки"},
+		{"host_recovered", "", "восстановлена"},
+		{"job_failed", "check", "проверить SSH"},
+		{"job_failed", "sync", "конфигурации AWG"},
+		{"job_failed", "deploy", "развернуть AmneziaWG"},
+		{"job_failed", "host_key_mismatch", "отпечаток"},
+		{"job_failed", "gateway", "домашнем шлюзе"},
+	} {
+		payload := string(Payload("id", tc.kind, "warning", Context{ActorNames: "test-owner", ServerName: "Test VPS", Operation: tc.operation}))
+		if !strings.Contains(payload, "Test VPS") || !strings.Contains(payload, tc.phrase) || strings.Contains(payload, "test-owner") != (tc.kind == "job_failed") {
+			t.Fatalf("wrong admin message %q", payload)
+		}
+	}
+}

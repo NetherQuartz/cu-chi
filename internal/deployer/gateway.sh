@@ -31,16 +31,28 @@ if ! docker network inspect cuchi-gateway >/dev/null 2>&1; then docker network c
 [ "$(docker network inspect -f '{{ index .Labels "io.cuchi.gateway" }}' cuchi-gateway)" = "$gateway_id" ] || { echo CUCHI_ERROR_foreign_network; exit 17; }
 printf '%s\n' "$generation" > "$base/generation.new"
 mv "$base/generation.new" "$base/generation"
-install -m 600 "$stage/wg0.conf" "$base/config/lan/wg0.conf"
-install -m 600 "$stage/router-ip" "$base/config/lan/router-ip"
-install -m 600 "$stage/uplink.conf" "$base/config/uplink.conf.new"
-mv "$base/config/uplink.conf.new" "$base/config/uplink.conf"
-if docker inspect cuchi-gateway >/dev/null 2>&1; then docker rm -f cuchi-gateway >/dev/null; fi
-docker run -d --name cuchi-gateway --label "io.cuchi.gateway=$gateway_id" --restart unless-stopped --network cuchi-gateway \
+gateway_container() {
+ docker run --label "io.cuchi.gateway=$gateway_id" --network cuchi-gateway \
  --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun --security-opt no-new-privileges \
  --read-only --tmpfs /run --tmpfs /tmp --sysctl net.ipv4.ip_forward=1 \
  --sysctl net.ipv4.conf.all.rp_filter=0 --sysctl net.ipv4.conf.default.rp_filter=0 --sysctl net.ipv6.conf.all.disable_ipv6=1 \
  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+ "$@"
+}
+install -d -m 700 "$stage/lan"
+mv "$stage/wg0.conf" "$stage/router-ip" "$stage/lan/"
+# Confirm this VM can actually reach the selected Xray node before touching
+# the current gateway. No published port or restart policy on the probe.
+# Never run two AWG peers concurrently with the same client identity.
+if grep -q '^{' "$stage/uplink.conf"; then
+ gateway_container --rm -v "$stage:/config:ro" "$image" probe
+fi
+install -m 600 "$stage/lan/wg0.conf" "$base/config/lan/wg0.conf"
+install -m 600 "$stage/lan/router-ip" "$base/config/lan/router-ip"
+install -m 600 "$stage/uplink.conf" "$base/config/uplink.conf.new"
+mv "$base/config/uplink.conf.new" "$base/config/uplink.conf"
+if docker inspect cuchi-gateway >/dev/null 2>&1; then docker rm -f cuchi-gateway >/dev/null; fi
+gateway_container -d --name cuchi-gateway --restart unless-stopped \
  --health-cmd /usr/local/bin/cuchi-gateway-healthcheck --health-interval 60s --health-timeout 15s --health-retries 3 --health-start-period 30s \
  -p "$lan_ip:51820:51820/udp" -v "$base/config:/config:ro" "$image" >/dev/null
 ready=false
@@ -49,5 +61,5 @@ for i in $(seq 1 30); do
  sleep 1
 done
 [ "$ready" = true ] || { echo CUCHI_ERROR_runtime_start_failed; exit 18; }
-wait_for_gateway_egress || exit 23
+wait_for_gateway_egress docker exec cuchi-gateway /usr/local/bin/cuchi-gateway-healthcheck || exit 23
 printf 'CUCHI_GATEWAY_OK\n'

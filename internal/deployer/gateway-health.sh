@@ -2,7 +2,7 @@
 # without restarting it (and resetting the handshake) on every failed probe.
 wait_for_gateway_egress() {
  for health_attempt in $(seq 1 6); do
-  if health_result=$(docker exec cuchi-gateway /usr/local/bin/cuchi-gateway-healthcheck 2>/dev/null); then return 0; fi
+  if health_result=$("$@" 2>/dev/null); then return 0; fi
   if [ "$health_attempt" -lt 6 ]; then sleep 2; fi
  done
  # Only fixed stage codes may enter application logs/state. Never forward raw

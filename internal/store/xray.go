@@ -295,7 +295,10 @@ func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
 	if e != nil {
 		return w, e
 	}
-	rows, e := tx.Query(ctx, "SELECT device_id,secret FROM xray_devices WHERE desired ORDER BY device_id")
+	rows, e := tx.Query(ctx, `SELECT device_id,secret FROM xray_devices WHERE desired
+ UNION ALL SELECT g.device_id,p.secret FROM gateway_xray_peers p
+ JOIN gateways g ON g.id=p.gateway_id WHERE p.server_id=$1
+ ORDER BY device_id`, w.ID)
 	if e != nil {
 		return w, e
 	}

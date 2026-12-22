@@ -11,6 +11,7 @@ import (
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
 	"github.com/NetherQuartz/cu-chi/internal/gateway"
 	"github.com/NetherQuartz/cu-chi/internal/store"
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 )
 
 type GatewayRemote interface {
@@ -68,33 +69,70 @@ func (w *Worker) ExecuteGateway(ctx context.Context, remote GatewayRemote, g sto
 	if !deployer.ValidGatewayImage(w.GatewayImage) {
 		return errors.New("gateway runtime image is not configured")
 	}
-	p, t, err := w.DB.Download(ctx, store.User{ID: g.ID, Role: "admin"}, g.DesiredProfileID)
-	if err != nil || p.DeviceID != g.DeviceID {
-		return errors.New("gateway profile is no longer ready; issue and apply its current profile")
-	}
-	if p.SignatureRevision != g.SignatureRevision {
-		return errors.New("uplink configuration changed; retry deployment")
-	}
-	raw, err := w.Box.Open(p.EncryptedKeys, "profile:"+p.ID)
-	if err != nil {
-		return errors.New("cannot decrypt gateway profile")
-	}
-	defer clear(raw)
-	settings, err := w.Box.Open(t.EncryptedSettings, "vpn:"+t.ID)
-	if err != nil {
-		return errors.New("cannot decrypt uplink settings")
-	}
-	defer clear(settings)
 	lanRaw, err := w.Box.Open(g.EncryptedLAN, "gateway-lan:"+g.ID)
 	if err != nil {
 		return errors.New("cannot decrypt LAN identity")
 	}
 	defer clear(lanRaw)
-	var keys awg.Keys
-	var vpn awg.Settings
 	var lan gateway.LAN
-	if json.Unmarshal(raw, &keys) != nil || json.Unmarshal(settings, &vpn) != nil || json.Unmarshal(lanRaw, &lan) != nil {
+	if json.Unmarshal(lanRaw, &lan) != nil {
 		return errors.New("invalid stored gateway settings")
 	}
-	return remote.ApplyGateway(ctx, c, deployer.GatewayPayload{ID: g.ID, Image: w.GatewayImage, LANIP: g.Hostname, RouterIP: g.RouterIP, Generation: g.Generation, LAN: lan.ServerConfig, Uplink: vpn.Client(keys, p.Address, t.Endpoint, t.VPNPort, t.Signature)})
+	uplink, err := w.gatewayUplink(ctx, g)
+	if err != nil {
+		return err
+	}
+	return remote.ApplyGateway(ctx, c, deployer.GatewayPayload{ID: g.ID, Image: w.GatewayImage, LANIP: g.Hostname, RouterIP: g.RouterIP, Generation: g.Generation, LAN: lan.ServerConfig, Uplink: uplink})
+}
+
+func (w *Worker) gatewayUplink(ctx context.Context, g store.Gateway) (string, error) {
+	if g.DesiredXrayID != "" {
+		n, secret, err := w.DB.GatewayXray(ctx, g)
+		if err != nil {
+			return "", errors.New("gateway_xray_not_ready")
+		}
+		seed, err := w.Box.Open(secret, "xray-device:"+g.DeviceID)
+		if err != nil {
+			return "", errors.New("cannot decrypt gateway Xray credential")
+		}
+		defer clear(seed)
+		profile := xray.GatewayProfile{ID: xray.ClientID(seed, n.ID), Transport: n.Transport, Host: n.Host, Short: n.Short}
+		if n.Transport == "xhttp" {
+			profile.Host = n.Domain
+		} else {
+			profile.Public = n.Public
+			profile.SNI = n.SNI
+		}
+		data, err := json.Marshal(profile)
+		if err != nil {
+			return "", err
+		}
+		if _, err = xray.GatewayConfig(data); err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+	p, t, err := w.DB.Download(ctx, store.User{ID: g.ID, Role: "admin"}, g.DesiredProfileID)
+	if err != nil || p.DeviceID != g.DeviceID {
+		return "", errors.New("gateway profile is no longer ready; issue and apply its current profile")
+	}
+	if p.SignatureRevision != g.SignatureRevision {
+		return "", errors.New("uplink configuration changed; retry deployment")
+	}
+	raw, err := w.Box.Open(p.EncryptedKeys, "profile:"+p.ID)
+	if err != nil {
+		return "", errors.New("cannot decrypt gateway profile")
+	}
+	defer clear(raw)
+	settings, err := w.Box.Open(t.EncryptedSettings, "vpn:"+t.ID)
+	if err != nil {
+		return "", errors.New("cannot decrypt uplink settings")
+	}
+	defer clear(settings)
+	var keys awg.Keys
+	var vpn awg.Settings
+	if json.Unmarshal(raw, &keys) != nil || json.Unmarshal(settings, &vpn) != nil {
+		return "", errors.New("invalid stored gateway settings")
+	}
+	return vpn.Client(keys, p.Address, t.Endpoint, t.VPNPort, t.Signature), nil
 }

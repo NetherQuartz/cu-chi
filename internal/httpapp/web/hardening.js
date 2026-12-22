@@ -26,7 +26,6 @@ function renderHardening(card,server,busy){
   if(enabled){
    const source=server.hardening_source?`только с IP ${server.hardening_source}`:'с любого IP';
    box.append(node('p','small',`SSH · TCP/${server.ssh_port} · ${source}`));
-   if(!server.endpoint||!xray)box.append(node('p','small muted','Перед добавлением второго протокола отключите защиту VPS.'));
   }else{
    box.append(node('p','small muted','Закройте лишние порты и ограничьте доступ по SSH.'));
   }

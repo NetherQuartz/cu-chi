@@ -154,3 +154,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The bundled AWG I1 configuration value in `internal/awg/amnezia-i1-v1.txt` comes from the public Amnezia self-hosted troubleshooting guide, section «Смена сигнатуры». It is the example configuration published for use with AmneziaWG 3.1. [Amnezia documentation](https://docs.amnezia.org/ru/troubleshooting/self-hosted-amneziawg-not-working/)
+
+
+The gateway image includes the unmodified Xray-core binary from [XTLS/Xray-core v26.11.9](https://github.com/XTLS/Xray-core/tree/v26.11.9). Its source is available at that link. The image includes the Mozilla Public License 2.0 at `/usr/share/licenses/xray-core/LICENSE`.

@@ -1,0 +1,111 @@
+// Run like tests/inventory.cjs. All responses are synthetic and local.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const root=path.join(__dirname,'../internal/httpapp/web');
+
+async function run(browser,width,role,colorScheme){
+ const context=await browser.newContext({viewport:{width,height:900},colorScheme,serviceWorkers:'block'});
+ const page=await context.newPage(),errors=[];
+ page.setDefaultTimeout(5000);
+ page.on('pageerror',e=>{errors.push(e.message);console.error(e.message,e.stack);});
+ const now=Date.now(),at=minutes=>new Date(now-minutes*60000).toISOString();
+ const base={ssh_user:'root',ssh_port:22,ssh_auth_method:'saved_key',hostname:'192.0.2.1',host_key_fingerprint:'example'};
+ const servers=[
+  {...base,id:'a',name:'Север',endpoint:'awg.example',is_default:true,vpn_state:'ready',country_code:'FI',city:'Хельсинки',vpn_port:51820},
+  {...base,id:'x',hostname:'192.0.2.2',name:'Запад',vpn_state:'checked'}
+ ];
+ const xray={id:'x',name:'Запад',transport:'xhttp',domain:'site.example',applied:4,revision:4,published:true};
+ const rows=Array.from({length:12},(_,i)=>({
+  device_id:'phone',device_name:'Телефон',user_id:'me',username:'Alice',server_id:'s'+i,server_name:'Сервер '+i+' '+('ОченьДлинноеИмя'.repeat(4))+' (удалён)',
+  upload:12345,download:54321,upload_rate:3943,download_rate:8543,lifetime_upload:8595365,lifetime_download:957424,handshake:at(15),last_at:at(1)
+ }));
+ const points=Array.from({length:60},(_,i)=>({
+  at:at(60-i),upload:i*24567,download:1258866+65510*Math.sin(i),samples:4,gaps:i===11?1:0,
+  cores:4,memory_used:2**31,memory_total:2**32,disk_total:2**35,disk_used:2**34,
+  interface:'eth0',rx:2**33,tx:2**30,receive_rate:i*32547,send_rate:120153+5691*Math.cos(i),cpu_percent:16+9*Math.sin(i/2),
+  tunnel:true,xray:true,site:true
+ }));
+ const history=points.filter((_,i)=>i<20||i>29).map((p,i)=>i>=31&&i<38?{at:p.at,missing:true,issue:'collection_failed'}:p);
+ let stamp=at(1);
+ await page.route('**/*',async r=>{
+  const url=new URL(r.request().url()),p=url.pathname;
+  if(url.hostname!=='127.0.0.1'){errors.push('external request');return r.abort();}
+  if(!p.startsWith('/api/'))return r.fulfill({path:path.join(root,p==='/'?'index.html':p)});
+  if(role!=='admin'&&p.startsWith('/api/admin/'))errors.push('admin route as user');
+  if(p==='/api/traffic'){
+   const server=url.searchParams.get('server_id');
+   const data={since:at(60),until:at(0),bucket_seconds:60,history:points,rows:rows.filter(row=>!server||row.server_id===server)};
+   if(server&&role==='admin')data.checks=[{at:at(45),issue:'collection_failed'},{at:at(43)},{at:at(1)}];
+   return r.fulfill({json:data});
+  }
+  const data={
+   '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
+   '/api/admin/servers':servers,'/api/admin/xray':[xray],
+   '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp})),
+   '/api/health':[{server_id:'a',checked_at:at(4),result:'ok'}],
+   '/api/admin/servers/x/history':history,'/api/admin/servers/a/history':history,
+   '/api/notifications/unread-count':{count:0},
+   '/api/session/activity':{expires_at:'2050-01-01T00:00:00Z'}
+  };
+  return r.fulfill({json:data[p]??[]});
+ });
+ const sel=s=>page.locator(s);
+ const assertLayout=async(view)=>{
+  assert.equal(await sel('#page-error').isVisible(),false,await sel('#page-error').textContent());
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,view+' page overflow');
+  const bad=await sel('#'+view+'-view .metric-panel, #'+view+'-view #traffic-table').evaluateAll(cards=>cards.filter(c=>c.scrollWidth>c.clientWidth+1).map(c=>c.className));
+  assert.deepEqual(bad,[],view+' card overflow');
+  if(process.env.CUCHI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'monitor-'+view+'-'+width+'.png'),fullPage:true});
+ };
+ await page.goto('http://127.0.0.1:8124/?view=traffic');
+ await sel('#traffic-table .traffic-servers summary').waitFor();
+ assert.equal(await sel('.traffic-servers summary').textContent(),'12 серверов');
+ await assertLayout('traffic');
+ await sel('.traffic-servers summary').click();
+ await sel('.traffic-servers button').first().click();
+ await sel('.traffic-servers > .traffic-server-list').waitFor();
+ assert.equal(await sel('#traffic-chart .plot-failed').count(),role==='admin'?1:0);
+ await sel('#traffic-reset').click();
+ await sel('.traffic-servers summary').waitFor();
+ await sel('#traffic-group').selectOption('pairs');
+ await page.waitForFunction(()=>document.querySelectorAll('#traffic-table tbody tr').length===12);
+ await assertLayout('traffic');
+ await sel('#traffic-group').selectOption('users');
+ await sel('.traffic-servers summary').waitFor();
+ await sel('#traffic-table tr button').first().click();
+ await page.waitForFunction(()=>document.querySelector('#traffic-group').value==='devices');
+ if(role==='admin'){
+  await sel('[data-view="servers"]').click();
+  const x=sel('#servers [data-key="x"]');
+  await x.locator('.host-history > summary').click();
+  await x.locator('.host-history select').selectOption('hour');
+  const area=x.locator('.plot-area').first();
+  await area.waitFor();
+  assert.equal(await x.locator('.plot-ticks').count(),3);
+  assert.equal(await x.locator('.plot-values').count(),3);
+  assert.equal(await x.locator('.plot-failed').count(),3);
+  assert.equal(await x.locator('.plot-unobserved').count(),3);
+  assert.doesNotMatch(await x.textContent(),/AWG|WARP|Amnezia|NaN|undefined/);
+  assert.match(await x.locator('.host-event').first().textContent(),/SSH/);
+  await area.focus();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await area.getAttribute('aria-valuenow'),'1');
+  stamp=at(0);
+  await page.evaluate(()=>loadServers());
+  assert.equal(await x.locator('.host-history select').inputValue(),'hour');
+  assert.equal(await area.getAttribute('aria-valuenow'),'1');
+  assert.ok(await area.evaluate(el=>document.activeElement===el));
+  await assertLayout('servers');
+ }
+ assert.deepEqual(errors,[]);
+ console.log(width,colorScheme,role,'monitoring passed');
+ await context.close();
+}
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+ try{
+  for(const settings of [[1360,'admin','light'],[390,'admin','dark'],[320,'admin','light'],[768,'user','dark']])await run(browser,...settings);
+ }finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

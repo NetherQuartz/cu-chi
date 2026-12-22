@@ -30,12 +30,19 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY internal/awg/config.go internal/awg/signature.go internal/awg/amnezia-i1-v1.txt ./internal/awg/
 COPY internal/gateway/config.go ./internal/gateway/config.go
+COPY internal/xray/config.go internal/xray/xhttp.go internal/xray/gateway.go ./internal/xray/
 COPY cmd/cuchi-gateway ./cmd/cuchi-gateway
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /cuchi-gateway-config ./cmd/cuchi-gateway
 
+FROM ghcr.io/xtls/xray-core@sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab AS gateway-xray
+
 FROM base AS gateway
+LABEL org.opencontainers.image.xray.source="https://github.com/XTLS/Xray-core/tree/v26.11.9"
+COPY --from=gateway-xray /usr/local/bin/xray /usr/local/bin/xray
+COPY --from=gateway-xray /usr/share/common-licenses/MPL-2.0 /usr/share/licenses/xray-core/LICENSE
 RUN apk add --no-cache wireguard-tools-wg=1.0.20250521-r1
 COPY --from=gateway-build /cuchi-gateway-config /usr/local/bin/cuchi-gateway-config
+COPY internal/deployer/gateway-health.sh /usr/local/lib/cuchi-gateway-health.sh
 COPY deploy/gateway/entrypoint.sh /usr/local/bin/cuchi-gateway
 COPY deploy/gateway/healthcheck.sh /usr/local/bin/cuchi-gateway-healthcheck
 ENTRYPOINT ["/usr/local/bin/cuchi-gateway"]

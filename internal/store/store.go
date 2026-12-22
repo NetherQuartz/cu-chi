@@ -30,12 +30,13 @@ type Session struct {
 	Expires time.Time
 }
 type Device struct {
-	ID        string    `json:"id"`
-	UserID    string    `json:"user_id"`
-	Owner     string    `json:"owner"`
-	Name      string    `json:"name"`
-	Platform  string    `json:"platform"`
-	CreatedAt time.Time `json:"created_at"`
+	ManagedGateway bool      `json:"managed_gateway,omitempty"`
+	ID             string    `json:"id"`
+	UserID         string    `json:"user_id"`
+	Owner          string    `json:"owner"`
+	Name           string    `json:"name"`
+	Platform       string    `json:"platform"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 type Server struct {
 	Hardening
@@ -180,7 +181,7 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	return err
 }
 func (s *Store) Devices(ctx context.Context, userID string, all bool) ([]Device, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT d.id::text,d.user_id::text,u.username,d.name,d.platform,d.created_at FROM devices d JOIN users u ON u.id=d.user_id WHERE ($2 OR d.user_id=$1::uuid) ORDER BY d.created_at DESC`, userID, all)
+	rows, err := s.Pool.Query(ctx, `SELECT d.id::text,d.user_id::text,u.username,d.name,d.platform,d.created_at,EXISTS(SELECT 1 FROM gateways g WHERE g.device_id=d.id) FROM devices d JOIN users u ON u.id=d.user_id WHERE ($2 OR d.user_id=$1::uuid) ORDER BY d.created_at DESC`, userID, all)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +189,7 @@ func (s *Store) Devices(ctx context.Context, userID string, all bool) ([]Device,
 	out := []Device{}
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Owner, &d.Name, &d.Platform, &d.CreatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Owner, &d.Name, &d.Platform, &d.CreatedAt, &d.ManagedGateway); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -213,38 +214,6 @@ func (s *Store) CreateDevice(ctx context.Context, u User, name, platform string)
 		return d, err
 	}
 	return d, tx.Commit(ctx)
-}
-func (s *Store) DeleteDevice(ctx context.Context, u User, id string) error {
-	tx, err := vpnTx(ctx, s)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var found string
-	err = tx.QueryRow(ctx, "SELECT id::text FROM devices WHERE id=$1 AND (user_id=$2 OR $3) FOR UPDATE", id, u.ID, u.Role == "admin").Scan(&found)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	var active bool
-	if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM profiles WHERE device_id=$1 AND state NOT IN ('revoked','archived')) OR EXISTS(SELECT 1 FROM gateways WHERE device_id=$1) OR EXISTS(SELECT 1 FROM xray_devices WHERE device_id=$1)", id).Scan(&active); err != nil {
-		return err
-	}
-	if active {
-		return ErrConflict
-	}
-	if _, err = tx.Exec(ctx, "DELETE FROM profiles WHERE device_id=$1", id); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, "DELETE FROM devices WHERE id=$1", id); err != nil {
-		return err
-	}
-	if err = audit(ctx, tx, u.ID, "device.deleted", id); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 func (s *Store) Servers(ctx context.Context) ([]Server, error) {
 	rows, err := s.Pool.Query(ctx, "SELECT s.id::text,s.display_name,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,s.created_at,s.endpoint,s.vpn_port,s.vpn_state,s.vpn_error,s.host_key_policy,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),COALESCE(v.default_server_id=s.id,false),s.country_code,s.city,s.egress_mode,s.applied_egress_mode,COALESCE(("+migrationCleanupSQL+"),false),s.edit_revision,s.deleted_at,s.awg_signature,s.signature_revision,COALESCE(h.enabled,false),COALESCE(h.source,''),COALESCE(h.original_port,0),COALESCE(h.state,''),COALESCE(h.error,'') FROM servers s LEFT JOIN server_hardening h ON h.server_id=s.id CROSS JOIN vpn_preferences v ORDER BY s.deleted_at NULLS FIRST,s.created_at DESC")

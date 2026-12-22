@@ -2,21 +2,21 @@
 
 Self-hosted family VPN management with Synology SSO, individual device profiles and VPS deployment.
 
-**Status: core VPN management, monitoring and desktop Web Push are deployed; managed LAN gateway is under acceptance testing.** Synology login, real Ubuntu 26.04 VPS deployment, external tunnel traffic, revocation, NAS backups/logs, server probes and desktop Chrome notifications have passed acceptance. Native mobile notification/profile-import checks and real VM/Keenetic gateway acceptance remain pending.
+The owner has confirmed Synology SSO, AmneziaWG and Xray subscriptions, ordinary WireGuard from Keenetic through an AmneziaWG gateway, and Web Push on desktop, Android and iPhone. The Xray gateway path has been tested in an isolated network. Household acceptance is still pending.
 
 ## Current functionality
 
 - Synology OIDC login with group-based administrator and user roles.
-- User-scoped device inventory; administrators can see all devices.
+- Searchable device inventory with separate AmneziaWG and Xray controls. Administrators start with their own devices and can switch to everyone’s.
 - [Xray deployment](docs/xray.md) with REALITY or a dedicated XHTTP + TLS site, private administrator testing and explicit publication.
 - [Optional VPS firewall and verified SSH port changes](docs/vps-hardening.md) with a per-server management IP restriction and rollback.
 - Administrator-only VPS inventory with encrypted passwords/private keys, reusable SSH keys and pinned host fingerprints (automatic first-use pinning or a manually verified pin).
 - Semi-automatic Ubuntu 24.04 / 26.04 LTS amd64 deployment, durable retries and main-server selection.
-- Administrator-managed LAN gateway VM with password/saved-key SSH deployment, stable Keenetic WireGuard profiles and fail-closed WG → AWG routing; real household acceptance pending.
-- Per-device encrypted keys, `.conf`/QR export, reissue and confirmed peer revocation.
-- Server CPU/RAM/disk/network dashboards and traffic statistics by user, device and device/server pair.
+- [Managed LAN gateway](docs/local-gateway.md) with stable Keenetic WireGuard credentials and fail-closed routing through AmneziaWG or a selected published Xray server.
+- Per-device encrypted keys, `.conf`/QR export and reissue. Local deletion closes portal access immediately. Already imported credentials may keep working until each VPS applies the revocation.
+- Server CPU/RAM/disk/network history with outages and gaps, plus AmneziaWG traffic by user, device and device/server pair.
 - Country flags/city metadata, separate profile currency and periodic tunnel/DNS/HTTPS health checks.
-- Debounced outages/recoveries, maintenance mode, per-user inbox and targeted Web Push with preferences.
+- Administrator alerts for repeated VPS failures and recovery, maintenance mode, per-user inbox and targeted Web Push with preferences.
 - Current-browser test push and honest transport status; iOS Home Screen installation support.
 - Daily NAS-local backups with 14 successful bundles retained; system-following dark theme and OS icons.
 - Session expiration, CSRF protection and a mutation audit log.

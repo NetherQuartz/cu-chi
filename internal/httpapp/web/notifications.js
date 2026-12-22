@@ -1,6 +1,12 @@
 'use strict';
-const noticeText={awg_profile_update:'В разделе «Устройства» скачайте новый .conf или откройте QR и замените профиль в приложении. Для домашнего шлюза примените профиль на VM.',xray_available:'Обновите подписку Xray в приложении или выпустите её в разделе «Устройства».',outage:'Проверка VPN несколько раз завершилась ошибкой. Администратор уведомлён.',management:'Не удаётся проверить сервер по SSH. Работа самого VPN не подтверждена и не опровергнута.',recovery:'Проверка туннеля, DNS и HTTPS снова проходит успешно.',reminder:'Доступен новый основной сервер. Перевыпустите профили устройств и импортируйте их в AmneziaWG.',test:'Тестовое уведомление Củ Chi.',job_failed:'Изменение VPN не удалось применить после повторных попыток. Проверьте задания сервера или домашнего шлюза.'};
-const noticeTitles={awg_profile_update:'Обновите профиль AmneziaWG',xray_available:'Доступен новый Xray-сервер',outage:'Проблема с VPN',management:'Сервер не удаётся проверить',recovery:'VPN восстановлен',reminder:'Пора обновить профили',test:'Проверка уведомлений',job_failed:'Ошибка применения'};
+const noticeText={
+ host_offline:'Три проверки подряд не прошли. Проверьте подключение по SSH и состояние контейнеров.',
+ host_recovered:'Две проверки сервера подряд прошли успешно.',
+ awg_profile_update:'В разделе «Устройства» скачайте новый .conf или откройте QR и замените профиль в приложении. Для домашнего шлюза примените профиль на VM.',xray_available:'Обновите подписку Xray в приложении или выпустите её в разделе «Устройства».',outage:'Проверка VPN несколько раз завершилась ошибкой. Администратор уведомлён.',management:'Не удаётся проверить сервер по SSH. Работа самого VPN не подтверждена и не опровергнута.',recovery:'Проверка туннеля, DNS и HTTPS снова проходит успешно.',reminder:'Доступен новый основной сервер. Перевыпустите профили устройств и импортируйте их в AmneziaWG.',test:'Тестовое уведомление Củ Chi.',job_failed:'Изменение VPN не удалось применить после повторных попыток. Проверьте задания сервера или домашнего шлюза.'};
+const noticeTitles={
+ host_offline:'Проверка сервера не проходит',
+ host_recovered:'Сервер снова отвечает',
+ awg_profile_update:'Обновите профиль AmneziaWG',xray_available:'Доступен новый Xray-сервер',outage:'Проблема с VPN',management:'Сервер не удаётся проверить',recovery:'VPN восстановлен',reminder:'Пора обновить профили',test:'Проверка уведомлений',job_failed:'Ошибка применения'};
 let pushRegistration=null,pushPublicKey='',reminderRequestID='';
 function healthLabel(id){
  const h=(state.health||[]).find(h=>h.server_id===id);if(!h)return 'Проверок туннеля ещё нет';
@@ -33,11 +39,57 @@ $('#read-all-notices').addEventListener('click',async event=>{
  }catch(error){notify(error.message);}
  finally{button.disabled=false;}
 });
+const jobMessages={
+ host_key_mismatch:['Изменился SSH-ключ хоста','Подключение остановлено. Сверьте отпечаток через консоль провайдера.'],
+ migration_cleanup:['Ожидается отзыв старых ключей','Старый VPS не подтвердил отзыв. Новый профиль можно использовать.'],
+ check:['Не удалось проверить SSH','Проверьте доступность VPS и настройки подключения.'],
+ deploy:['Не удалось развернуть AWG','Подробности в карточке сервера.'],
+ gateway:['Ошибка задания шлюза','Проверьте состояние VM и выбранного сервера.'],
+ sync:['Ошибка синхронизации AWG','Сервер не подтвердил изменения конфигурации. Проверьте задание и состояние профилей.']
+};
+function noticeServer(n){
+ return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery'].includes(n.kind);
+}
+async function openNotice(n){
+ if(n.gateway_id)return changeView('gateways');
+ if(!noticeServer(n))return changeView('devices');
+ serverFilter='live';
+ $('#server-search').value='';
+ await changeView('servers');
+ if(!n.server_id||state.view!=='servers'||!adminView())return;
+ const server=state.servers.find(s=>s.id===n.server_id);
+ if(!server)return;
+ if(server.deleted_at){serverFilter='archive';renderServers();}
+ const card=[...$('#servers').children].find(c=>c.dataset.key===server.id);
+ if(!card)return;
+ if(n.kind==='job_failed'&&!server.deleted_at)$('.server-settings',card).open=true;
+ card.tabIndex=-1;
+ card.focus({preventScroll:true});
+ card.scrollIntoView({block:'start'});
+}
+function noticeCard(n){
+ const card=node('article',`server-card notice-card ${n.read_at?'':'unread'}`);
+ const top=node('div','card-top');
+ const job=n.kind==='job_failed'?jobMessages[n.gateway_id?'gateway':n.operation]:null;
+ const severity={critical:'Критично',warning:'Внимание',info:'Информация'};
+ top.append(node('h2','',job?.[0]||noticeTitles[n.kind]||'Уведомление'),node('span',`badge ${n.severity==='critical'?'critical':''}`,severity[n.severity]));
+ const meta=[n.server_name,n.actor_names?'Запросили · '+n.actor_names:'',dateLabel(n.created_at)].filter(Boolean);
+ card.append(top,node('p','',job?.[1]||noticeText[n.kind]||''),node('p','small muted',meta.join(' · ')));
+ const controls=node('div','card-actions');
+ const target=n.gateway_id?'К шлюзам':noticeServer(n)?'К серверу':'К устройствам';
+ controls.append(actionButton(target,()=>openNotice(n)));
+ if(!n.read_at)controls.append(actionButton('Прочитано',async()=>{
+  await api(`/api/notifications/${n.id}/read`,{method:'POST'});
+  await loadNotifications();
+ }));
+ card.append(controls);
+ return card;
+}
 async function loadNotifications(){
  const [items]=await Promise.all([api('/api/notifications'),updateNoticeCount()]);
  const box=$('#notifications');box.replaceChildren();
  if(!items.length)box.append(node('div','empty-state','Уведомлений пока нет'));
- for(const n of items){const card=node('article',`server-card notice-card ${n.read_at?'':'unread'}`);const top=node('div','card-top');top.append(node('h2','',n.operation==='migration_cleanup'?'Ожидается отзыв старых ключей':noticeTitles[n.kind]||'Уведомление'),node('span',`badge ${n.severity==='critical'?'critical':''}`,{critical:'Критично',warning:'Внимание',info:'Информация'}[n.severity]));card.append(top,node('p','',n.operation==='migration_cleanup'?'Старый сервер не подтвердил удаление ключей. Это не мешает выпуску профилей на новом сервере; старые ключи пока считаются неотозванными.':noticeText[n.kind]||''));if(n.actor_names)card.append(node('p','small muted',`Запросили изменение: ${n.actor_names}`));if(n.server_name)card.append(node('p','small muted',n.server_name));card.append(node('p','small muted',dateLabel(n.created_at)));const controls=node('div','card-actions');const open=node('button','button secondary',n.gateway_id?'Открыть шлюзы':['management','job_failed'].includes(n.kind)?'Открыть серверы':'Открыть устройства');open.addEventListener('click',()=>changeView(n.gateway_id?'gateways':['management','job_failed'].includes(n.kind)?'servers':'devices'));controls.append(open);if(!n.read_at){const read=node('button','button secondary','Прочитано');read.addEventListener('click',async()=>{try{await api(`/api/notifications/${n.id}/read`,{method:'POST'});await loadNotifications();}catch(e){notify(e.message);}});controls.append(read);}card.append(controls);box.append(card);}
+ for(const n of items)box.append(noticeCard(n));
  const config=await api('/api/push');pushPublicKey=config.public_key;
  for(const [key,value]of Object.entries(config.preferences))$('#push-preferences').elements[key].checked=value;
  await showPushState();

@@ -36,7 +36,7 @@ Detailed requirements: [health and notifications](health-notifications.md). Moni
 ## Local gateway (implemented, acceptance in progress)
 
 - Separate Ubuntu VM confirmed available in VMM; administrator SSH deployment from the portal.
-- Ordinary LAN WG from Keenetic to the gateway, AWG from gateway to a VPS; stable LAN keys across uplink reissues.
+- Ordinary LAN WireGuard from Keenetic to the gateway, with a choice of AWG or a published Xray server. The LAN keys survive switches.
 - Direct WAN routing for tunnel transport and management traffic; separate client-only routing tables.
 - Owner selected fail-closed. Runtime packet tests cover DNS/HTTPS/MTU, failed uplink and recovery; real router DNS/IPv6/no-fallback policy needs household acceptance.
 - Details and limits: [local gateway](local-gateway.md).
@@ -45,7 +45,7 @@ Detailed requirements: [health and notifications](health-notifications.md). Moni
 
 - WARP real external AWG forwarding, UDP DNS/TLS, large transfers, restart and failure/rollback passed on a dedicated Ubuntu 26.04 VPS; QUIC-specific and native-client UI checks remain.
 - Per-server direct/WARP policy is implemented, direct by default. NAS rollout is pending; no family VPS was switched.
-- Add Xray/VLESS through a separate adapter and profile exporter.
+- Xray/VLESS subscriptions are implemented for REALITY and XHTTP with TLS. Per-client counters currently cover AmneziaWG.
 
 ## Deliberately outside the first release
 
@@ -61,7 +61,7 @@ Monitoring scope additions (2026-11-17): country flag and city for servers; traf
 
 Implemented: periodic isolated AWG DNS/HTTPS probe, debounced incidents/recovery, maintenance, role/audience-scoped inbox, automatic main-server-change reminders, manual outstanding-audience preview/send, final job-failure admin alerts, encrypted VAPID/Web Push with preferences and retries, PWA installation support, current-browser self-test and transport status. Monitoring CI passed at `90865df`. Health/push CI passed, the NAS was upgraded, server probes and desktop Chrome/Android push receipt were confirmed; Android status-bar badge acceptance is confirmed; iPhone push receipt is now confirmed by the owner. Optional scheduled reminders and arbitrary selected-user campaigns remain extensions. WARP and VLESS remain future adapters; the local gateway is now implemented with acceptance in progress.
 
-## Local gateway implementation in progress
+## Gateway and protocol milestones
 
 The owner confirmed VMM support and chose fail-closed. Implementing an administrator-managed Ubuntu VM registered/deployed by password or saved SSH key from the portal, stable LAN WireGuard identity, independent AWG profile, profile-drift display and CI packet tests. See [local gateway](local-gateway.md). Runtime/CI passed at `f72d313`; desktop/mobile interactive UI acceptance passed; real VM deployment/DNS/HTTPS passed after the cold-start fix; Keenetic household routing acceptance remains pending.
 
@@ -95,3 +95,7 @@ Consider a persistent display name for each logical XHTTP connection in a device
 The Android use case is a one-time manual choice of WebView in Exclave. Version 0.17.85 [matches entries by display name within a subscription](https://github.com/ExclaveNetwork/Exclave/blob/0.17.85/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt#L183-L209) and [copies the browser forwarding preference](https://github.com/ExclaveNetwork/Exclave/blob/0.17.85/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/StandardV2RayBean.java#L610-L623). This is a source review only. The [client documentation](https://github.com/ExclaveNetwork/Exclave/wiki/Configuration#xhttp) describes the feature as experimental. A stable name cannot enable Browser Dialer on first import. No equivalent cross-platform subscription setting has been verified.
 
 Before implementing, test an unchanged refresh, a replacement, and a rollback on a spare device. Check whether the setting survives, the correct server receives traffic and the connection recovers after a network change. Keep the ordinary subscription usable without Browser Dialer.
+
+## Inventory, alerts and gateway acceptance
+
+The portal now separates AWG and Xray per VPS in the interface and per device in the same card. Server and device search, compact server lists, interactive local-time axes, administrator VPS incidents, immediate local removal and cross-server reissue with a stuck profile are implemented. The owner confirmed the published XHTTP subscription works. Remaining acceptance covers an explicit Xray uplink switch on the household VM and return to AWG, a real host alert and a new backup restore drill. Keep tests that interrupt traffic off shared hosts.

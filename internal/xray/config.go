@@ -53,7 +53,7 @@ func Configs(k Identity, sni, probe string, clients []string) ([]byte, []byte, e
 	}
 	inbound := object{"listen": "0.0.0.0", "port": 8443, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": transport(object{"target": net.JoinHostPort(sni, "443"), "serverNames": []string{sni}, "privateKey": k.Private, "shortIds": []string{k.Short}})}
 	server := serverConfig(inbound)
-	outbound := object{"protocol": "vless", "settings": object{"vnext": []object{{"address": "127.0.0.1", "port": 8443, "users": []object{{"id": probe, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": transport(object{"serverName": sni, "fingerprint": "chrome", "password": k.Public, "shortId": k.Short})}
+	outbound := realityOutbound("127.0.0.1", 8443, probe, sni, k.Public, k.Short)
 	client := probeConfig(outbound)
 	a, e := json.Marshal(server)
 	if e != nil {
