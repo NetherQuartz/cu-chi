@@ -350,12 +350,21 @@ function fillTrafficSelect(id,rows,key,label,empty){
  }
  select.value=old;
 }
+let trafficCatalog=[];
+function fillTrafficDevices(){
+ const user=$('#traffic-user').value;
+ const devices=user?trafficCatalog.filter(r=>r.user_id===user):trafficCatalog;
+ fillTrafficSelect('#traffic-device',devices,'device_id','device_name','Все');
+}
 function trafficOptions(rows){
- fillTrafficSelect('#traffic-user',rows,'user_id','username','Все пользователи');
- fillTrafficSelect('#traffic-device',rows,'device_id','device_name','Все устройства');
- fillTrafficSelect('#traffic-server',rows,'server_id','server_name','Все серверы');
+ trafficCatalog=rows;
+ fillTrafficSelect('#traffic-user',rows,'user_id','username','Все');
+ fillTrafficDevices();
+ fillTrafficSelect('#traffic-server',rows,'server_id','server_name','Все');
 }
 async function openDeviceTraffic(id){
+ $('#traffic-user').value='';
+ fillTrafficDevices();
  const select=$('#traffic-device');
  if(![...select.options].some(o=>o.value===id)){
   const device=state.devices.find(d=>d.id===id);
@@ -364,7 +373,6 @@ async function openDeviceTraffic(id){
   select.append(o);
  }
  select.value=id;
- $('#traffic-user').value='';
  $('#traffic-server').value='';
  $('#traffic-group').value='pairs';
  await changeView('traffic');
@@ -397,7 +405,7 @@ function trafficServerCell(r,group){
  const list=node('div','traffic-server-list');
  for(const [id,title] of r.servers){
   const removed=n===1&&title.endsWith(' (удалён)');
-  const link=node('button','text-button',removed?title.slice(0,-' (удалён)'.length):title);
+  const link=node('button','text-button',removed?title.replace(/ \(удалён\)$/,''):title);
   link.title=title;
   link.addEventListener('click',()=>{
    $('#traffic-server').value=id;
@@ -429,6 +437,8 @@ function trafficTable(groups,group){
   link.addEventListener('click',()=>{
    if(group==='users'){
     $('#traffic-user').value=r.user_id;
+    $('#traffic-device').value='';
+    fillTrafficDevices();
     $('#traffic-group').value='devices';
    }else{
     $('#traffic-device').value=r.device_id;
@@ -517,9 +527,15 @@ function reloadTraffic(){
  trafficQuery='';
  loadTraffic().catch(e=>notify(e.message));
 }
-for(const id of ['user','device','server','period','group'])$('#traffic-'+id).addEventListener('change',reloadTraffic);
+$('#traffic-user').addEventListener('change',()=>{
+ $('#traffic-device').value='';
+ fillTrafficDevices();
+ reloadTraffic();
+});
+for(const id of ['device','server','period','group'])$('#traffic-'+id).addEventListener('change',reloadTraffic);
 $('#traffic-reset').addEventListener('click',()=>{
  for(const id of ['user','device','server'])$('#traffic-'+id).value='';
+ fillTrafficDevices();
  $('#traffic-group').value='devices';
  $('#traffic-period').value='day';
  reloadTraffic();

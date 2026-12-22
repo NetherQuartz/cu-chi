@@ -301,7 +301,7 @@ function serverCard(server){
    card.append(node('p','form-error','Изменился ключ SSH-хоста. Сверьте отпечаток через консоль провайдера.'));
   }else if(server.migration_cleanup){
    card.append(disclosure('Отзыв старых ключей пока не подтверждён',node('p','small muted',server.vpn_error)));
-  }else card.append(node('p','form-error',egressError(server.vpn_error)));
+  }else if(!busy)card.append(node('p','form-error',egressError(server.vpn_error)));
  }
  const controls=node('div','card-actions');
  const settings=node('details','server-settings'),tools=node('div','card-actions');

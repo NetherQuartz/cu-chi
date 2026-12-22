@@ -165,7 +165,7 @@ func TestMigrationCleanupDoesNotAlertOrBlockNewProfiles(t *testing.T) {
 }
 
 func TestPendingProfileFailureStillAlertsMergedActors(t *testing.T) {
-	a, admin, _, _, _ := vpnSetup(t)
+	a, admin, server, w, _ := vpnSetup(t)
 	ctx := context.Background()
 	alice, bob := account(t, a, "user"), account(t, a, "user")
 	issueFor(t, a, alice, deviceFor(t, a, alice, "Phone"))
@@ -182,6 +182,12 @@ func TestPendingProfileFailureStillAlertsMergedActors(t *testing.T) {
 		if e = a.db.Finish(ctx, j, target, "test installation failed"); e != nil {
 			t.Fatal(e)
 		}
+		if i < 2 {
+			profiles, err := a.db.Profiles(ctx, alice.user)
+			if err != nil || len(profiles) != 1 || profiles[0].NeedsAttention {
+				t.Fatal("automatic retry rendered as an installation failure", err)
+			}
+		}
 		if _, e = a.db.Pool.Exec(ctx, `UPDATE jobs SET run_after=now() WHERE status='queued'`); e != nil {
 			t.Fatal(e)
 		}
@@ -193,6 +199,8 @@ func TestPendingProfileFailureStillAlertsMergedActors(t *testing.T) {
 	if ns[0].Severity != "warning" || ns[0].Operation != "sync" || !strings.Contains(ns[0].ActorNames, alice.user.Username) || !strings.Contains(ns[0].ActorNames, bob.user.Username) {
 		t.Fatal(ns)
 	}
+	requireStatus(t, request(a, "POST", "/api/admin/servers/"+server+"/check", admin, ""), 202)
+	applyJob(t, a, w, "")
 	ps, e := a.db.Profiles(ctx, alice.user)
 	if e != nil || len(ps) != 1 || !ps[0].NeedsAttention {
 		t.Fatal("real profile failure hidden", ps, e)

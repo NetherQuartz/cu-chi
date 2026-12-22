@@ -76,6 +76,14 @@ async function run(browser,width,role,colorScheme){
  await sel('#traffic-table tr button').first().click();
  await page.waitForFunction(()=>document.querySelector('#traffic-group').value==='devices');
  if(role==='admin'){
+  await page.evaluate(()=>{
+   const row=trafficCatalog[0];
+   trafficOptions([...trafficCatalog,{...row,device_id:'other-device',user_id:'other',device_name:'Tablet',username:'Bob'}]);
+  });
+  assert.equal(await sel('#traffic-device option[value=other-device]').count(),0);
+  await sel('#traffic-user').selectOption('other');
+  assert.equal(await sel('#traffic-device option[value=phone]').count(),0);
+  assert.equal(await sel('#traffic-device option[value=other-device]').count(),1);
   await sel('[data-view="servers"]').click();
   const x=sel('#servers [data-key="x"]');
   await x.locator('.host-history > summary').click();

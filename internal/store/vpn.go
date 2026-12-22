@@ -271,7 +271,17 @@ func (s *Store) Revoke(ctx context.Context, u User, deviceID string) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Profiles(ctx context.Context, u User) ([]Profile, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT p.id::text,p.device_id::text,p.server_id::text,s.display_name,p.revision,p.address,p.public_key,p.state,p.desired,p.created_at,(p.desired AND p.state='pending' AND s.vpn_error<>''),s.signature_revision,(p.desired AND s.deleted_at IS NULL AND p.signature_revision<s.signature_revision) FROM profiles p JOIN devices d ON d.id=p.device_id JOIN servers s ON s.id=p.server_id WHERE (d.user_id=$1 OR $2) AND (p.state<>'revoked' OR s.deleted_at IS NOT NULL) ORDER BY p.revision DESC`, u.ID, u.Role == "admin")
+	// Retrying a job is normal progress. An unrelated successful SSH check
+	// cannot clear the need to reconcile a stranded pending profile.
+	rows, err := s.Pool.Query(ctx, `SELECT p.id::text,p.device_id::text,p.server_id::text,s.display_name,
+ p.revision,p.address,p.public_key,p.state,p.desired,p.created_at,
+ (p.desired AND p.state='pending' AND NOT EXISTS (
+   SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.kind IN ('sync','deploy')
+    AND j.status IN ('queued','running'))),
+ s.signature_revision,(p.desired AND s.deleted_at IS NULL AND p.signature_revision<s.signature_revision)
+ FROM profiles p JOIN devices d ON d.id=p.device_id JOIN servers s ON s.id=p.server_id
+ WHERE (d.user_id=$1 OR $2) AND (p.state<>'revoked' OR s.deleted_at IS NOT NULL)
+ ORDER BY p.revision DESC`, u.ID, u.Role == "admin")
 	if err != nil {
 		return nil, err
 	}
