@@ -25,6 +25,11 @@ var caddyTemplate string
 //go:embed site/index.html
 var publicSite []byte
 
+// SiteMatches verifies the public document installed by this application.
+func SiteMatches(body []byte) bool {
+	return bytes.Equal(body, publicSite)
+}
+
 //go:embed xhttp.sh
 var xhttpApply string
 

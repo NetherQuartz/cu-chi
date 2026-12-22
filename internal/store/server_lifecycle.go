@@ -68,10 +68,10 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 	if err = checkGuardAddress(ctx, tx, v); err != nil {
 		return err
 	}
-	var method, endpoint string
+	var method, endpoint, oldHost string
 	var xhttp bool
 	var revision int64
-	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision,EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp') FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision, &xhttp)
+	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision,EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp'),hostname FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision, &xhttp, &oldHost)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -92,6 +92,17 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
   country_code=$9,city=$10,endpoint=$11,edit_revision=edit_revision+1 WHERE id=$1`, v.ID, v.Name, v.Hostname, v.SSHPort, v.SSHUser, v.AuthMethod, v.SSHKeyID, encrypted, v.CountryCode, v.City, v.Endpoint)
 	if err != nil {
 		return err
+	}
+	if xhttp && oldHost != v.Hostname {
+		// The old address's last result and failure streak do not describe
+		// the new route. Keep the historical samples and inbox records.
+		_, err = tx.Exec(ctx, `WITH previous AS (
+ DELETE FROM monitor_state WHERE server_id=$1 RETURNING incident_id
+ ) UPDATE notifications SET expires_at=LEAST(expires_at,now())
+ WHERE kind='host_offline' AND incident_id IN (SELECT incident_id FROM previous)`, v.ID)
+		if err != nil {
+			return err
+		}
 	}
 	if err = audit(ctx, tx, u.ID, "server.updated", v.ID); err != nil {
 		return err

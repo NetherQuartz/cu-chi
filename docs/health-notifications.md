@@ -6,6 +6,7 @@
 |---|---|---|
 | Host observation | Pinned SSH from the NAS, host counters and service status | Administrators |
 | Xray service | Ownership and running state of the managed Xray container, plus the site container for XHTTP | Administrators |
+| Public XHTTP website | NAS DNS comparison and HTTPS to the configured public IPv4 with certificate verification | Administrators |
 | AmneziaWG probe | Temporary peer on the VPS, tunnel, DNS and HTTPS egress | Administrators and affected profile owners |
 | Peer handshake | Last observed AmneziaWG handshake | Owner and administrators |
 
@@ -13,13 +14,27 @@ The NAS sees the management route and the VPS sees its local tunnel. Neither can
 
 Deployment state, connection revision and client import are separate. A server job that adds a peer can advance the configuration generation without requiring other peers to reissue. Choosing another main AWG server recommends a profile change. It does not revoke existing keys. Downloading a profile gives no evidence that a device imported it.
 
+## Diagnosing an XHTTP incident
+
+The NAS tests the public page of an applied XHTTP deployment when published or used by an applied gateway. It compares all resolved A and AAAA records against the single expected IPv4 address. It requests the site at the inventory address independently of those answers. On DNS, TCP, TLS or HTTP failure it also checks `https://connectivitycheck.gstatic.com/generate_204`. This sends a standard HTTPS request from the NAS without site names, server addresses or client data in the request. The control service can see the NAS egress address. The total web check budget is eight seconds. Different page content after a site upgrade is shown separately and alone does not trigger an outage.
+
+| What the NAS observed | Next check |
+|---|---|
+| HTTPS works and SSH fails | Check the SSH port, source rules, credentials and any host key warning. |
+| DNS mismatch and working HTTPS at the expected IP | Verify authoritative records and cache expiry before another address edit. |
+| SSH works and HTTPS fails | Check the web failure stage, certificate, service status and provider firewall. |
+| SSH and TCP/443 both fail while the control succeeds | Compare the same site and address from a second network. Check provider graphs and console at the same time. This can be a host, routing or filtering problem. |
+| The public site and the control both fail | Check the NAS uplink, DNS and time. One control may itself be unavailable. |
+
+The current result comes from the latest attempt even if host counters are older. Valid counters and Xray activity continue to update during web-only failures. History retains the measured stages on failed SSH samples. Changing the XHTTP server IP starts a fresh alert count and retains history. No probe replaces an IP, changes DNS, restarts services or issues user profiles.
+
 ## Host observation and alerts
 
 The existing worker schedules a read-only SSH observation roughly every minute after successful deployment of AWG or Xray, including unpublished test servers. It yields to deployment work. For a deployed server, host monitoring can continue when a desired configuration has yet to apply. A successful poll can also wake a pending device revocation job.
 
 An active server is the main AWG server, a server with a desired ready AWG peer, a published Xray server with an applied version, or a server used by the last successfully deployed gateway route over either protocol. A pending or revoking peer alone does not qualify. Active servers have scheduling priority. After three failures an inactive server is polled about every ten minutes. Those checks preserve history and allow cleanup after a blocked server becomes reachable again.
 
-- Three failed observations on an active server open one administrative `host_offline` incident. Failures cover SSH, host key, credentials, collection errors and managed Xray or XHTTP site containers that are missing or stopped. Two consecutive healthy observations close it with `host_recovered`. Repeated or out-of-order timestamps are ignored.
+- Three failed observations on an active server open one administrative `host_offline` incident. Failures cover SSH, host key, credentials, collection errors, missing or stopped containers and failed XHTTP DNS or web checks. Two consecutive healthy observations close it with `host_recovered`. Repeated or out-of-order timestamps are ignored.
 - Counts restart after a gap over five minutes, a maintenance window, deployment work, or an active/inactive transition. Migration 023 resets pre-upgrade failure counts. Inactive servers have no host alerts. Retiring a server suppresses queued host pushes, including after a claim-time check. Maintenance keeps sampling and suppresses notifications.
 - Only administrators see these events. The operations preference controls host pushes. A recovery push additionally requires the recovery preference and acceptance of the original incident by the push service for that same browser subscription. Delivery rechecks freshness, active use, incident state, read state, role and settings.
 - Host failure observations keep the last valid counters in `monitor_state`. History records `missing` and an `issue` code. A stopped Xray container can coexist with a successful collection of CPU, memory, disk and network data. The first collection after a missed observation resets the rate baseline.

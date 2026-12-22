@@ -63,8 +63,35 @@ const hostIssues={
  credentials_unavailable:'Данные для входа недоступны',
  xray_stopped:'Не запущен контейнер Xray',
  site_stopped:'Не запущен контейнер сайта',
+ net_dns:'Не удалось подтвердить адрес VPS через DNS',
+ net_site:'Сайт VPS не прошёл проверку HTTPS',
+ net_ssh_only:'Не удалось получить данные по SSH',
+ net_network:'Контрольный сайт тоже не прошёл проверку',
+ net_unreachable:'Не прошли проверки SSH и HTTPS',
+ net_server:'Ошибка проверки VPS',
+ net_unknown:'Причина сбоя пока неизвестна',
  unobserved:'Нет измерений'
 };
+// The site probe goes to the configured IP. A valid response can coexist
+// with a stale DNS record. Neither result tests a user's VPN connection.
+const dnsChecks={ok:'IP в DNS совпадает',mismatch:'DNS указывает на другой IP',error:'ошибка DNS'};
+const siteChecks={
+ ok:'HTTPS отвечает',tcp:'нет соединения с портом HTTPS',tls:'ошибка TLS на сайте VPS',
+ http:'ошибка HTTP на сайте VPS',content:'HTTPS отвечает, содержимое страницы отличается',invalid:'неверный адрес для проверки HTTPS'
+};
+const controlChecks={
+ ok:'контрольный сайт отвечает',tcp:'нет соединения с контрольным сайтом',tls:'ошибка TLS на контрольном сайте',
+ http:'ошибка HTTP на контрольном сайте',dns:'ошибка DNS контрольного сайта'
+};
+function probeSummary(r){
+ if(!r?.site&&!r?.dns)return '';
+ const site=r.site==='ok'&&r.dns!=='ok'?'HTTPS по IP отвечает':siteChecks[r.site];
+ return ['С NAS',dnsChecks[r.dns],site,controlChecks[r.control]].filter(Boolean).join(' · ');
+}
+function hostProblem(issue,r){
+ const original=issue.startsWith('net_')&&hostIssues[r?.ssh];
+ return original||hostIssues[issue]||'Сбой проверки';
+}
 const axisClock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'});
 const axisDay=new Intl.DateTimeFormat('ru-RU',{day:'2-digit',month:'2-digit'});
 const shortTime=t=>`${axisDay.format(t)} ${axisClock.format(t)}`;
@@ -77,19 +104,21 @@ const speedText=v=>Number.isFinite(v)?bytes(v)+'/с':'—';
 function hostWindows(points,end,compressed=false){
  const windows=[];
  let last,active;
- function change(at,issue){
-  if(active?.issue===issue)return;
+ function change(at,issue,r){
+  const detail=issue?probeSummary(r):'';
+  const reason=issue?hostProblem(issue,r):'';
+  if(active&&active.issue===issue&&active.reason===reason&&active.detail===detail)return;
   if(active)active.end=at;
   active=null;
   if(issue){
-   active={start:at,end,issue};
+   active={start:at,end,issue,reason,detail};
    windows.push(active);
   }
  }
  for(const p of points){
   const at=Date.parse(p.at);
   if(!compressed&&at-last>180000)change(last+60000,'unobserved');
-  change(at,p.issue);
+  change(at,p.issue,p.reachability);
   last=at;
  }
  if(end-last>180000)change(last+60000,'unobserved');
@@ -103,7 +132,8 @@ function eventLog(windows){
  const row=w=>{
   const line=node('p','host-event'+(w.issue==='unobserved'?' unknown':''));
   const time=`${dateLabel(w.start)} — ${w.open?'сейчас':dateLabel(w.end)}`;
-  line.append(node('span','',hostIssues[w.issue]||'Сбой проверки'),node('time','',time));
+  line.append(node('span','',w.reason),node('time','',time));
+  if(w.detail)line.append(node('span','host-probe',w.detail));
   return line;
  };
  list.append(row(events[0]));
@@ -120,6 +150,9 @@ function eventLog(windows){
   list.append(rest);
  }
  return list;
+}
+function windowNote(w){
+ return w?[w.reason,w.detail].filter(Boolean).join(' · '):'';
 }
 
 function chart({points,series,start,end,interval,label,format=bytes,windows=[]}){
@@ -225,7 +258,7 @@ function chart({points,series,start,end,interval,label,format=bytes,windows=[]})
    summary.push(text);
   });
   const issue=windows.find(w=>w.start<=p.at&&w.end>p.at);
-  const note=issue?hostIssues[issue.issue]:p.partial?'Неполный интервал':'';
+  const note=issue?windowNote(issue):p.partial?'Неполный интервал':'';
   if(note){readout.append(node('span','',note));summary.push(note);}
   area.setAttribute('aria-valuenow',String(selected));
   area.setAttribute('aria-valuetext',summary.join(', '));
@@ -237,7 +270,7 @@ function chart({points,series,start,end,interval,label,format=bytes,windows=[]})
   while(index+1<samples.length&&t>(samples[index].at+samples[index+1].at)/2)index++;
   if(Math.abs(t-samples[index].at)>interval){
    const issue=windows.find(w=>w.start<=t&&w.end>t);
-   const note=hostIssues[issue?.issue]||'Нет измерений';
+   const note=windowNote(issue)||'Нет измерений';
    cursor.setAttribute('x1',x(t));
    cursor.setAttribute('x2',x(t));
    readout.replaceChildren(node('time','',dateLabel(t)),node('span','',note));
@@ -338,10 +371,12 @@ function serverMonitoring(server){
   return root;
  }
  const stale=!!server.deleted_at||!fresh(m.succeeded_at)||Date.parse(m.attempted_at)>Date.parse(m.succeeded_at);
+ const probe=server.deleted_at?'':probeSummary(m.reachability);
  if(m.error&&!server.deleted_at){
-  const when=m.failed_since?' с '+dateLabel(m.failed_since):' · '+dateLabel(m.attempted_at);
-  status.append(node('span','host-warning',(hostIssues[m.error]||'Проверка не прошла')+when));
+  const when=m.failed_since?' · Сбои с '+dateLabel(m.failed_since):probe?'':' · '+dateLabel(m.attempted_at);
+  status.append(node('span','host-warning',hostProblem(m.error,m.reachability)+when));
  }
+ if(probe)status.append(node('span','host-probe',probe+' · '+dateLabel(m.attempted_at)));
  if(v){
   if(stale){
    status.append(node('span','',`Последние данные VPS · ${dateLabel(m.succeeded_at)}`));
@@ -351,7 +386,7 @@ function serverMonitoring(server){
    if(server.endpoint)labels.push(v.tunnel?'интерфейс AWG поднят':'нет интерфейса AWG');
    if(xray&&v.xray)labels.push(xray.transport==='xhttp'&&v.site?'контейнеры Xray и сайта запущены':'контейнер Xray запущен');
    if(xray&&v.xray_rss)labels.push('RAM · Xray '+bytes(v.xray_rss)+(xray.transport==='xhttp'&&v.caddy_rss?' · Caddy '+bytes(v.caddy_rss):''));
-   labels.push(dateLabel(m.succeeded_at));
+   if(!probe)labels.push(dateLabel(m.succeeded_at));
    status.append(node('span','',labels.join(' · ')));
   }
   if(!stale){

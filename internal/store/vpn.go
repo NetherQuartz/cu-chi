@@ -45,6 +45,7 @@ type Job struct {
 }
 type Target struct {
 	Server
+	XHTTPDomain                                    string
 	EncryptedKey, EncryptedSettings, EncryptedWarp []byte
 	Generation                                     int64
 	Profiles                                       []Profile
@@ -313,7 +314,10 @@ func (s *Store) Target(ctx context.Context, id string) (Target, error) {
 	}
 	defer tx.Rollback(ctx)
 	var t Target
-	err = tx.QueryRow(ctx, `SELECT s.id::text,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,COALESCE(k.encrypted_private_key,s.encrypted_private_key),s.encrypted_vpn_settings,s.endpoint,s.vpn_port,s.desired_generation,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),s.egress_mode,s.applied_egress_mode,s.encrypted_warp_config FROM servers s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id WHERE s.id=$1 AND s.deleted_at IS NULL`, id).Scan(&t.ID, &t.Hostname, &t.SSHPort, &t.SSHUser, &t.Fingerprint, &t.EncryptedKey, &t.EncryptedSettings, &t.Endpoint, &t.VPNPort, &t.Generation, &t.AuthMethod, &t.SSHKeyID, &t.EgressMode, &t.AppliedEgressMode, &t.EncryptedWarp)
+	err = tx.QueryRow(ctx, `SELECT s.id::text,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,COALESCE(k.encrypted_private_key,s.encrypted_private_key),s.encrypted_vpn_settings,s.endpoint,s.vpn_port,s.desired_generation,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),s.egress_mode,s.applied_egress_mode,s.encrypted_warp_config,
+ COALESCE((SELECT n.domain FROM xray_nodes n WHERE n.server_id=s.id AND n.transport='xhttp' AND n.applied>0
+ AND (n.published OR EXISTS(SELECT 1 FROM gateways g WHERE g.applied_xray_id=s.id))),'')
+ FROM servers s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id WHERE s.id=$1 AND s.deleted_at IS NULL`, id).Scan(&t.ID, &t.Hostname, &t.SSHPort, &t.SSHUser, &t.Fingerprint, &t.EncryptedKey, &t.EncryptedSettings, &t.Endpoint, &t.VPNPort, &t.Generation, &t.AuthMethod, &t.SSHKeyID, &t.EgressMode, &t.AppliedEgressMode, &t.EncryptedWarp, &t.XHTTPDomain)
 	if err != nil {
 		return t, err
 	}

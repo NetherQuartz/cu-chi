@@ -77,6 +77,8 @@ The host monitor separates TCP connect errors, SSH handshake errors, changed hos
 
 An administrator can request a read-only memory report from an applied XHTTP host. The request uses the existing SSH pin and a fixed script, one at a time with a 24-second deadline. It records an audit event and returns validated counters only. Container numbers come from the matching Docker cgroups. Previous-boot kernel and systemd-oomd entries are reduced on the VPS to counts, times, whitelisted process categories and RSS where available. Raw logs and the report are never written to the portal database. A missing journal is distinct from a journal with no recorded kills.
 
+On published XHTTP nodes and applied XHTTP gateway routes the scheduled worker runs a DNS comparison and authenticated HTTPS GET in parallel with SSH. The NAS pins the target to the inventory IPv4 address and verifies TLS for the configured domain. A failed DNS or web check triggers an independent HTTPS control. Both checks use fixed destinations and paths, short deadlines, bounded reads and no proxies or redirects. This uses the public web page only. It never uses subscriber credentials. See [health and notifications](health-notifications.md).
+
 ## Periodic health and Web Push
 
 Migrations 007–009 add health state, maintenance, per-user inbox, encrypted VAPID/subscriptions, preferences and the durable push queue. The periodic synthetic probe serializes with deployments but changes only its unique temporary peer. Its result is generation-checked again in the database. Counters and deployment generations are not reset by the probe. Failed checks are debounced into durable incident transitions; management failures do not imply data-plane failure.

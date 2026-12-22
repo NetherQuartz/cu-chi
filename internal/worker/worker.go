@@ -11,6 +11,7 @@ import (
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
 	"github.com/NetherQuartz/cu-chi/internal/egress"
+	"github.com/NetherQuartz/cu-chi/internal/reachability"
 	"github.com/NetherQuartz/cu-chi/internal/store"
 	"github.com/NetherQuartz/cu-chi/internal/telemetry"
 	"github.com/jackc/pgx/v5"
@@ -121,7 +122,7 @@ func (w *Worker) runServerJob(ctx context.Context, j store.Job) (store.Target, e
 		return t, err
 	}
 	if j.Kind != "check" && t.Generation > 0 {
-		w.observe(ctx, t)
+		w.observe(ctx, t, false)
 	}
 	return t, w.Execute(ctx, j, t)
 }
@@ -223,9 +224,9 @@ func (w *Worker) observeNext(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	w.observe(ctx, t)
+	w.observe(ctx, t, true)
 }
-func (w *Worker) observe(ctx context.Context, t store.Target) {
+func (w *Worker) observe(ctx context.Context, t store.Target, scheduled bool) {
 	remote, ok := w.Remote.(interface {
 		Observe(context.Context, deployer.Credentials, string) (telemetry.Sample, error)
 	})
@@ -234,29 +235,34 @@ func (w *Worker) observe(ctx context.Context, t store.Target) {
 	}
 	op, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	namespace := "server:" + t.ID
-	if t.AuthMethod == "saved_key" {
-		namespace = "ssh-key:" + t.SSHKeyID
+	// Run independently of SSH. A pre-deploy accounting snapshot must not
+	// hold up a job or trigger any public probes.
+	var probe chan reachability.Result
+	if scheduled && t.XHTTPDomain != "" {
+		probe = make(chan reachability.Result, 1)
+		go func() { probe <- reachability.Check(op, t.Hostname, t.XHTTPDomain) }()
 	}
-	key, err := w.Box.Open(t.EncryptedKey, namespace)
+	var sample telemetry.Sample
+	var failure string
+	c, key, err := w.credentials(t)
 	if err != nil {
-		save, done := context.WithTimeout(ctx, 5*time.Second)
-		defer done()
-		_ = w.DB.SaveObservation(save, t.ID, telemetry.Sample{At: time.Now()}, "credentials_unavailable")
-		return
+		failure = "credentials_unavailable"
+	} else {
+		sample, err = remote.Observe(op, c, t.ID)
+		clear(key)
+		if err != nil {
+			failure = monitorFailure(err, op.Err())
+		}
 	}
-	defer clear(key)
-	c := deployer.Credentials{Host: t.Hostname, Port: t.SSHPort, User: t.SSHUser, Fingerprint: t.Fingerprint, Key: key}
-	if t.AuthMethod == "password" {
-		c.AuthMethod = "password"
-		c.Password = key
-		c.Key = nil
-	}
-	sample, err := remote.Observe(op, c, t.ID)
-	failure := ""
-	if err != nil {
+	if failure != "" {
 		sample = telemetry.Sample{At: time.Now().UTC()}
-		failure = monitorFailure(err, op.Err())
+	}
+	if probe != nil {
+		r := <-probe
+		sample.Reachability = &telemetry.Reachability{DNS: r.DNS, Site: r.Site, Control: r.Control}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	save, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()

@@ -100,6 +100,15 @@ func TestXrayAvailabilityPayload(t *testing.T) {
 func TestAdministratorIncidentAndOperationMessages(t *testing.T) {
 	for _, tc := range []struct{ kind, operation, phrase string }{
 		{"host_offline", "", "Три проверки"},
+		{"host_offline", "net_ssh_only", "отвечает по HTTPS"},
+		{"host_offline", "net_dns", "DNS"},
+		{"host_offline", "net_network", "контрольного сайта"},
+		{"host_offline", "net_unreachable", "SSH и HTTPS"},
+		{"host_offline", "net_site", "проверку HTTPS"},
+		{"host_offline", "net_server", "ресурсы VPS"},
+		{"host_offline", "net_unknown", "неизвестна"},
+		{"host_offline", "host_key_mismatch", "отпечаток"},
+		{"host_offline", "credentials_unavailable", "Данные для входа"},
 		{"host_recovered", "", "восстановлена"},
 		{"job_failed", "check", "проверить SSH"},
 		{"job_failed", "sync", "конфигурации AWG"},

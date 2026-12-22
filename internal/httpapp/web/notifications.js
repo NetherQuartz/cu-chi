@@ -7,6 +7,17 @@ const noticeTitles={
  host_offline:'Проверка сервера не проходит',
  host_recovered:'Сервер снова отвечает',
  awg_profile_update:'Обновите профиль AmneziaWG',xray_available:'Доступен новый Xray-сервер',outage:'Проблема с VPN',management:'Сервер не удаётся проверить',recovery:'VPN восстановлен',reminder:'Пора обновить профили',test:'Проверка уведомлений',job_failed:'Ошибка применения'};
+const hostMessages={
+ host_key_mismatch:['Изменился ключ SSH','Сверьте отпечаток ключа хоста в консоли провайдера.'],
+ credentials_unavailable:['Данные для входа по SSH недоступны','Проверьте настройки доступа к серверу.'],
+ net_ssh_only:['Сайт отвечает, проверка SSH не прошла','С NAS удалось открыть сайт VPS по HTTPS. Проверьте доступ к порту SSH и журнал входов.'],
+ net_dns:['Не удалось подтвердить адрес VPS','Сверьте записи A и AAAA с адресами VPS и проверьте DNS на NAS.'],
+ net_network:['Сбой подключения с NAS','Не прошла и проверка контрольного сайта. Проверьте сеть и DNS на NAS.'],
+ net_unreachable:['Не прошли проверки SSH и HTTPS','С NAS открылся контрольный сайт. Проверьте состояние VPS в консоли провайдера.'],
+ net_site:['Сайт VPS не прошёл проверку HTTPS','В истории проверок сервера посмотрите, на каком этапе прервался запрос с NAS.'],
+ net_server:['Ошибка проверки VPS','Подробности о состоянии сервера и контейнеров есть в истории проверок.'],
+ net_unknown:['Причина сбоя пока неизвестна','Сравните результаты последних проверок с NAS в истории сервера.']
+};
 let pushRegistration=null,pushPublicKey='',reminderRequestID='';
 function healthLabel(id){
  const h=(state.health||[]).find(h=>h.server_id===id);if(!h)return 'Проверок туннеля ещё нет';
@@ -70,11 +81,12 @@ async function openNotice(n){
 function noticeCard(n){
  const card=node('article',`server-card notice-card ${n.read_at?'':'unread'}`);
  const top=node('div','card-top');
- const job=n.kind==='job_failed'?jobMessages[n.gateway_id?'gateway':n.operation]:null;
+ const message=n.kind==='job_failed'?jobMessages[n.gateway_id?'gateway':n.operation]:
+  n.kind==='host_offline'?hostMessages[n.operation]:null;
  const severity={critical:'Критично',warning:'Внимание',info:'Информация'};
- top.append(node('h2','',job?.[0]||noticeTitles[n.kind]||'Уведомление'),node('span',`badge ${n.severity==='critical'?'critical':''}`,severity[n.severity]));
+ top.append(node('h2','',message?.[0]||noticeTitles[n.kind]||'Уведомление'),node('span',`badge ${n.severity==='critical'?'critical':''}`,severity[n.severity]));
  const meta=[n.server_name,n.actor_names?'Запросили · '+n.actor_names:'',dateLabel(n.created_at)].filter(Boolean);
- card.append(top,node('p','',job?.[1]||noticeText[n.kind]||''),node('p','small muted',meta.join(' · ')));
+ card.append(top,node('p','',message?.[1]||noticeText[n.kind]||''),node('p','small muted',meta.join(' · ')));
  const controls=node('div','card-actions');
  const target=n.gateway_id?'К шлюзам':noticeServer(n)?'К серверу':'К устройствам';
  controls.append(actionButton(target,()=>openNotice(n)));

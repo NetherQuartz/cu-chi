@@ -27,6 +27,15 @@ async function run(browser,width,role,colorScheme){
   tunnel:true,xray:true,site:true,xray_rss:134217728,caddy_rss:33554432
  }));
  const history=points.filter((_,i)=>i<20||i>29).map((p,i)=>i>=31&&i<38?{at:p.at,missing:true,issue:'collection_failed'}:p);
+ const success={dns:'ok',site:'ok',control:'skipped',ssh:'',diagnosis:'ok'};
+ const sshOnly={...success,ssh:'ssh_connect_failed',control:'ok',diagnosis:'ssh_only'};
+ const down={...sshOnly,site:'tcp',diagnosis:'unreachable'};
+ const xHistory=history.map((p,i)=>p.missing?
+  {...p,issue:'ssh_connect_failed',reachability:i<34?sshOnly:down}:{...p,reachability:success});
+ const incidents=['net_ssh_only','net_dns','net_network','net_unreachable','net_site','net_server','net_unknown',''];
+ const notices=incidents.map(operation=>({kind:'host_offline',operation,severity:'warning',server_id:'x',server_name:xray.name,created_at:at(1)}));
+ notices.push({...notices[0],kind:'host_recovered',operation:'',severity:'info'});
+ let latestCheck={reachability:success};
  let stamp=at(1);
  const memory={
   total_kib:2097152,available_kib:1572864,swap_total_kib:0,swap_free_kib:0,
@@ -55,9 +64,10 @@ async function run(browser,width,role,colorScheme){
   const data={
    '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
    '/api/admin/servers':servers,'/api/admin/xray':[xray],
-   '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp})),
+   '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp,...(server.id==='x'?latestCheck:{})})),
    '/api/health':[{server_id:'a',checked_at:at(4),result:'ok'}],
-   '/api/admin/servers/x/history':history,'/api/admin/servers/a/history':history,
+   '/api/admin/servers/x/history':xHistory,'/api/admin/servers/a/history':history,
+   '/api/notifications':role==='admin'?notices:[],'/api/push':{preferences:{}},
    '/api/notifications/unread-count':{count:0},
    '/api/session/activity':{expires_at:'2050-01-01T00:00:00Z'}
   };
@@ -104,17 +114,30 @@ async function run(browser,width,role,colorScheme){
   const x=sel('#servers [data-key="x"]');
   await x.locator('.host-status').waitFor();
   assert.match(await x.locator('.host-status').textContent(),/RAM · Xray 128 МиБ · Caddy 32 МиБ/);
+  const probe=x.locator('.host-status .host-probe');
+  assert.match(await probe.innerText(),/С NAS · IP в DNS совпадает · HTTPS отвечает/);
+  assert.doesNotMatch(await probe.innerText(),/контрольный/);
+  assert.equal(await sel('#servers [data-key="a"] .host-probe').count(),0);
   await x.locator('.host-history > summary').click();
   await x.locator('.host-history select').selectOption('hour');
   const area=x.locator('.plot-area').first();
   await area.waitFor();
   assert.equal(await x.locator('.plot-ticks').count(),3);
   assert.equal(await x.locator('.plot-values').count(),3);
-  assert.equal(await x.locator('.plot-failed').count(),3);
+  // The SSH failure continued but the independent HTTPS result changed.
+  assert.equal(await x.locator('.plot-failed').count(),6);
   assert.equal(await x.locator('.plot-unobserved').count(),3);
   assert.doesNotMatch(await x.textContent(),/AWG|WARP|Amnezia|NaN|undefined/);
-  assert.match(await x.locator('.host-event').first().textContent(),/SSH/);
+  assert.match(await x.locator('.host-event').first().innerText(),/SSH[\s\S]*нет соединения с портом HTTPS · контрольный сайт отвечает/);
+  await x.locator('.host-events summary').click();
+  await x.locator('.host-event-list').waitFor();
+  assert.match(await x.locator('.host-event-list .host-event').first().innerText(),/HTTPS отвечает/);
+  assert.equal(await x.locator('.host-event.unknown .host-probe').count(),0);
+  await x.locator('.host-events summary').click();
   await area.focus();
+  await page.keyboard.press('End');
+  for(let i=xHistory.length-1;i>37;i--)await page.keyboard.press('ArrowLeft');
+  assert.match(await area.getAttribute('aria-valuetext'),/нет соединения с портом HTTPS/);
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowRight');
   assert.equal(await area.getAttribute('aria-valuenow'),'1');
@@ -154,6 +177,35 @@ async function run(browser,width,role,colorScheme){
   assert.equal(await dialog.locator('#memory-report').innerText(),'');
   await page.keyboard.press('Escape');
   assert.equal(memoryChecks,3);
+  latestCheck={error:'ssh_connect_failed',reachability:down,succeeded_at:at(8),failed_since:at(7)};
+  await page.evaluate(()=>loadServers());
+  const warning=x.locator('.host-status .host-warning');
+  assert.match(await warning.innerText(),/SSH-портом/);
+  assert.match(await probe.innerText(),/контрольный сайт отвечает/);
+  assert.ok((await probe.innerText()).includes(await page.evaluate(t=>dateLabel(t),stamp)));
+  assert.equal(await x.locator('.metric-grid').count(),0);
+  await assertLayout('servers');
+  for(const [error,reachability,match] of [
+   ['memory_pressure',{...success,diagnosis:'server',ssh:'memory_pressure'},/оперативной памяти/],
+   ['host_key_mismatch',{...success,diagnosis:'server',ssh:'host_key_mismatch'},/Ключ SSH не совпадает/],
+   ['net_dns',{...success,diagnosis:'dns',dns:'mismatch'},/DNS указывает на другой IP · HTTPS по IP отвечает/],
+   ['net_site',{...success,diagnosis:'site',site:'tls'},/ошибка TLS на сайте VPS/],
+   ['net_network',{...down,diagnosis:'network',control:'dns'},/ошибка DNS контрольного сайта/]
+  ]){
+   latestCheck={error,reachability};
+   await page.evaluate(()=>loadServers());
+   assert.match(await x.locator('.host-status').innerText(),match);
+  }
+  await sel('[data-view="notifications"]').click();
+  const cards=sel('#notifications .notice-card');
+  await cards.first().waitFor();
+  assert.equal(await cards.count(),notices.length);
+  const expected=[/Сайт отвечает/,/адрес VPS/,/сеть и DNS на NAS/,/консоли провайдера/,/проверку HTTPS/,/состоянии сервера и контейнеров/,/Причина сбоя/,/Три проверки/,/Две проверки/];
+  for(const [i,match] of expected.entries())assert.match(await cards.nth(i).innerText(),match);
+  assert.doesNotMatch(await sel('#notifications').innerText(),/блокиров|VPN|undefined/);
+  await assertLayout('notifications');
+ }else{
+  assert.equal(await sel('.host-probe').count(),0);
  }
  assert.deepEqual(errors,[]);
  console.log(width,colorScheme,role,'monitoring passed');

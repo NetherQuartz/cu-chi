@@ -12,15 +12,16 @@ import (
 )
 
 type Monitor struct {
-	ServerID    string            `json:"server_id"`
-	AttemptedAt *time.Time        `json:"attempted_at"`
-	SucceededAt *time.Time        `json:"succeeded_at"`
-	FailedSince *time.Time        `json:"failed_since"`
-	Incident    bool              `json:"incident"`
-	Error       string            `json:"error"`
-	Failures    int               `json:"failures"`
-	Latest      *telemetry.Point  `json:"latest"`
-	History     []telemetry.Point `json:"history,omitempty"`
+	ServerID     string                  `json:"server_id"`
+	AttemptedAt  *time.Time              `json:"attempted_at"`
+	SucceededAt  *time.Time              `json:"succeeded_at"`
+	FailedSince  *time.Time              `json:"failed_since"`
+	Incident     bool                    `json:"incident"`
+	Error        string                  `json:"error"`
+	Failures     int                     `json:"failures"`
+	Reachability *telemetry.Reachability `json:"reachability,omitempty"`
+	Latest       *telemetry.Point        `json:"latest"`
+	History      []telemetry.Point       `json:"history,omitempty"`
 }
 
 // Keep historical hosts observable for delayed revocations. Alert only for a
@@ -95,6 +96,8 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 			return err
 		}
 	}
+	check := v.Reachability
+	v.Reachability = nil
 	point := telemetry.Between(v, previous)
 	switch {
 	case failure != "":
@@ -103,6 +106,21 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 		point.Issue = "xray_stopped"
 	case transport == "xhttp" && v.Site != nil && !*v.Site:
 		point.Issue = "site_stopped"
+	}
+	hostHealthy := point.Issue == ""
+	operation := ""
+	if transport == "xhttp" && check != nil {
+		result := check.Classify(failure, point.Issue)
+		point.Reachability = &result
+		if result.Diagnosis != "ok" {
+			operation = "net_" + result.Diagnosis
+			if hostHealthy && result.Site != "invalid" {
+				point.Issue = operation
+			}
+			if failure == "host_key_mismatch" || failure == "credentials_unavailable" {
+				operation = failure
+			}
+		}
 	}
 	raw, err := json.Marshal(point)
 	if err != nil {
@@ -134,8 +152,8 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 		failures, recoveries = min(1000, failures+1), 0
 		if active && failures >= 3 && incident == "" && !(managementIncident && point.Missing) {
 			incident = cryptobox.ID()
-			_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id)
- SELECT id,$2,'host_offline','warning',$1,$3 FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", incident)
+			_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
+ SELECT id,$2,'host_offline','warning',$1,$3,$4 FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", incident, operation)
 			if err != nil {
 				return err
 			}
@@ -171,7 +189,7 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 	if err = savePeerTraffic(ctx, tx, id, v, missed); err != nil {
 		return err
 	}
-	if transport != "" && v.XrayStats != nil && point.Issue == "" {
+	if transport != "" && v.XrayStats != nil && hostHealthy {
 		if err = saveXrayActivity(ctx, tx, id, v); err != nil {
 			return err
 		}
@@ -242,7 +260,11 @@ func savePeerTraffic(ctx context.Context, tx pgx.Tx, id string, v telemetry.Samp
 }
 
 func (s *Store) Monitors(ctx context.Context) ([]Monitor, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,m.attempted_at,m.succeeded_at,m.failed_since,m.incident_id IS NOT NULL,COALESCE(m.error,''),COALESCE(m.failures,0),m.sample FROM servers s LEFT JOIN monitor_state m ON s.id=m.server_id ORDER BY s.created_at`)
+	// m.sample retains the last valid counters across SSH failures. The
+	// reachability verdict must instead be from the latest attempt.
+	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,m.attempted_at,m.succeeded_at,m.failed_since,m.incident_id IS NOT NULL,COALESCE(m.error,''),COALESCE(m.failures,0),m.sample,h.point->'reachability'
+ FROM servers s LEFT JOIN monitor_state m ON s.id=m.server_id
+ LEFT JOIN host_samples h ON h.server_id=m.server_id AND h.at=m.attempted_at ORDER BY s.created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -250,15 +272,21 @@ func (s *Store) Monitors(ctx context.Context) ([]Monitor, error) {
 	out := []Monitor{}
 	for rows.Next() {
 		var m Monitor
-		var raw []byte
-		if err = rows.Scan(&m.ServerID, &m.AttemptedAt, &m.SucceededAt, &m.FailedSince, &m.Incident, &m.Error, &m.Failures, &raw); err != nil {
+		var raw, check []byte
+		if err = rows.Scan(&m.ServerID, &m.AttemptedAt, &m.SucceededAt, &m.FailedSince, &m.Incident, &m.Error, &m.Failures, &raw, &check); err != nil {
 			return nil, err
+		}
+		if len(check) > 0 {
+			if err = json.Unmarshal(check, &m.Reachability); err != nil {
+				return nil, err
+			}
 		}
 		if len(raw) > 0 {
 			m.Latest = new(telemetry.Point)
 			if err = json.Unmarshal(raw, m.Latest); err != nil {
 				return nil, err
 			}
+			m.Latest.Reachability = nil
 		}
 		out = append(out, m)
 	}
@@ -339,8 +367,9 @@ type TrafficPoint struct {
 // Only admins filtering by a specific server see management observations.
 // Send transitions, not every minute's host counters for a whole month.
 type HostCheck struct {
-	At    time.Time `json:"at"`
-	Issue string    `json:"issue,omitempty"`
+	At           time.Time               `json:"at"`
+	Issue        string                  `json:"issue,omitempty"`
+	Reachability *telemetry.Reachability `json:"reachability,omitempty"`
 }
 type Traffic struct {
 	Checks  []HostCheck    `json:"checks,omitempty"`
@@ -391,10 +420,11 @@ func (s *Store) Traffic(ctx context.Context, u User, f TrafficFilter) (Traffic, 
 	}
 	checks, err := s.Pool.Query(ctx, `WITH history AS (
  SELECT at, COALESCE(point->>'issue','') AS issue,
+ point->'reachability' AS check_result, lag(point->'reachability') OVER w AS prev_result,
  lag(at) OVER w AS prev, lag(COALESCE(point->>'issue','')) OVER w AS prev_issue, lead(at) OVER w AS next
  FROM host_samples WHERE server_id=$1 AND at>=$2 WINDOW w AS (ORDER BY at)
  )
- SELECT at,issue,prev FROM history WHERE issue IS DISTINCT FROM prev_issue OR at>prev+interval '3 minutes' OR next IS NULL ORDER BY at`, f.ServerID, f.Since)
+ SELECT at,issue,prev,check_result FROM history WHERE issue IS DISTINCT FROM prev_issue OR (issue<>'' AND check_result IS DISTINCT FROM prev_result) OR at>prev+interval '3 minutes' OR next IS NULL ORDER BY at`, f.ServerID, f.Since)
 	if err != nil {
 		return out, err
 	}
@@ -402,8 +432,14 @@ func (s *Store) Traffic(ctx context.Context, u User, f TrafficFilter) (Traffic, 
 	for checks.Next() {
 		var c HostCheck
 		var previous *time.Time
-		if err = checks.Scan(&c.At, &c.Issue, &previous); err != nil {
+		var check []byte
+		if err = checks.Scan(&c.At, &c.Issue, &previous, &check); err != nil {
 			return out, err
+		}
+		if len(check) > 0 {
+			if err = json.Unmarshal(check, &c.Reachability); err != nil {
+				return out, err
+			}
 		}
 		if previous != nil && c.At.Sub(*previous) > 3*time.Minute {
 			out.Checks = append(out.Checks, HostCheck{At: previous.Add(time.Minute), Issue: "unobserved"})

@@ -60,6 +60,8 @@
  font-size:12px;color:var(--ink-warn);background:var(--tint-warn);font-variant-numeric:tabular-nums
 }
 .host-event.unknown{color:var(--ink-muted);background:var(--tint)}
+.host-event .host-probe{flex-basis:100%}
+.host-probe{font-variant-numeric:tabular-nums}
 .host-status{display:grid;gap:4px;color:var(--ink-muted);font-size:12px;line-height:1.5}
 .host-warning{color:var(--ink-warn);font-weight:550}
 .monitoring .metric-grid{margin-top:12px}

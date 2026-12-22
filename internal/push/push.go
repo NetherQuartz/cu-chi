@@ -121,6 +121,26 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 	switch kind {
 	case "host_offline":
 		title = "Сбой проверки VPS"
+		switch detail.Operation {
+		case "net_ssh_only":
+			body = "Сайт VPS отвечает по HTTPS. Проверьте доступ по SSH с NAS."
+		case "net_dns":
+			body = "Не удалось подтвердить IP сервера через DNS. Проверьте записи A и AAAA."
+		case "net_network":
+			body = "С NAS не прошли проверки VPS и контрольного сайта. Проверьте сеть и DNS."
+		case "net_unreachable":
+			body = "С NAS недоступны SSH и HTTPS. Контрольный сайт отвечает. Проверьте VPS у провайдера."
+		case "net_site":
+			body = "Сайт VPS не прошёл проверку HTTPS. Этап сбоя указан в истории сервера."
+		case "net_server":
+			body = "Проверьте ресурсы VPS и состояние контейнеров в истории сервера."
+		case "net_unknown":
+			body = "Причина сбоя пока неизвестна. Сравните результаты проверок с NAS в истории сервера."
+		case "host_key_mismatch":
+			body = "Изменился ключ SSH. Сверьте отпечаток через консоль провайдера."
+		case "credentials_unavailable":
+			body = "Данные для входа по SSH недоступны. Проверьте настройки доступа к серверу."
+		}
 	case "host_recovered":
 		title = "Связь с VPS восстановлена"
 	case "job_failed":

@@ -292,7 +292,8 @@ func TestConfirmedIncidentSurvivesLongWorkerPause(t *testing.T) {
 	}
 }
 
-func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
+func monitoredXHTTPServer(t *testing.T) (*App, identity, string) {
+	t.Helper()
 	ctx := context.Background()
 	a := testApp(t)
 	admin := account(t, a, "admin")
@@ -304,6 +305,16 @@ func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
 	_, err = a.db.Pool.Exec(ctx, `INSERT INTO xray_nodes(server_id, identity, public_key, short_id, revision, applied, transport, domain) VALUES($1,'test','test','test',1,1,'xhttp','test.example')`, id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return a, admin, id
+}
+
+func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
+	ctx := context.Background()
+	a, admin, id := monitoredXHTTPServer(t)
+	target, err := a.db.Target(ctx, id)
+	if err != nil || target.XHTTPDomain != "test.example" {
+		t.Fatal("missing XHTTP site target", err)
 	}
 	candidate, err := a.db.NextMonitor(ctx)
 	if err != nil || candidate != id {
@@ -355,6 +366,125 @@ func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
 	data, err := a.db.Traffic(ctx, admin.user, store.TrafficFilter{ServerID: id, Since: at.Add(-time.Hour), Bucket: 900})
 	if err != nil || len(data.Checks) < 3 || data.Checks[0].Issue != "xray_stopped" || data.Checks[1].Issue != "unobserved" {
 		t.Fatalf("polling gap missing %+v: %v", data.Checks, err)
+	}
+}
+
+func TestXHTTPReachabilityDuringSSHFailureAndDNSMismatch(t *testing.T) {
+	ctx := context.Background()
+	a, admin, id := monitoredXHTTPServer(t)
+	user := account(t, a, "user")
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-10 * time.Minute)
+	poll := func(check telemetry.Reachability, failure string) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		sample := telemetry.Sample{At: at, Reachability: &check}
+		if failure == "" {
+			running := true
+			sample.Xray, sample.Site, sample.MemoryUsed = &running, &running, 12345
+		}
+		if err := a.db.SaveObservation(ctx, id, sample, failure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	monitor := func() store.Monitor {
+		t.Helper()
+		rows, err := a.db.Monitors(ctx)
+		if err != nil || len(rows) != 1 || rows[0].AttemptedAt == nil || !rows[0].AttemptedAt.Equal(at) {
+			t.Fatalf("latest attempt missing: %+v, %v", rows, err)
+		}
+		return rows[0]
+	}
+	inbox := func(who identity, count int) []store.Notification {
+		t.Helper()
+		notices, err := a.db.Inbox(ctx, who.user)
+		if err != nil || len(notices) != count {
+			t.Fatalf("expected %d notifications, got %+v, %v", count, notices, err)
+		}
+		return notices
+	}
+
+	ok := telemetry.Reachability{DNS: "ok", Site: "ok", Control: "skipped"}
+	down := telemetry.Reachability{DNS: "ok", Site: "tcp", Control: "ok"}
+	const failure = "ssh_connect_failed"
+	poll(ok, "")
+	lastSuccess := at
+	poll(down, failure)
+	poll(down, failure)
+	inbox(admin, 0)
+	poll(down, failure)
+	m := monitor()
+	if !m.Incident || m.Error != failure || m.Latest == nil || !m.Latest.At.Equal(lastSuccess) || m.Latest.MemoryUsed != 12345 {
+		t.Fatalf("SSH failure overwrote the last good sample or lost the original issue: %+v", m)
+	}
+	if r := m.Reachability; r == nil || r.Diagnosis != "unreachable" || r.SSH != failure || r.Site != "tcp" || r.Control != "ok" {
+		t.Fatalf("latest independent checks missing during SSH failure: %+v", r)
+	}
+	if n := inbox(admin, 1)[0]; n.Kind != "host_offline" || n.Operation != "net_unreachable" || n.ServerID != id {
+		t.Fatalf("wrong incident notification: %+v", n)
+	}
+	poll(ok, "")
+	inbox(admin, 1)
+	poll(ok, "")
+	if n := inbox(admin, 2)[0]; n.Kind != "host_recovered" {
+		t.Fatalf("missing recovery: %+v", n)
+	}
+	inbox(user, 0)
+
+	poll(telemetry.Reachability{DNS: "mismatch", Site: "ok", Control: "ok"}, "")
+	m = monitor()
+	if m.Incident || m.Error != "net_dns" || m.Latest == nil || !m.Latest.At.Equal(at) || m.Latest.Missing || m.Latest.MemoryUsed != 12345 {
+		t.Fatalf("DNS error discarded fresh SSH metrics: %+v", m)
+	}
+	path := "/api/admin/servers/" + id + "/history?period=hour"
+	requireStatus(t, request(a, "GET", path, user, ""), 403)
+	res := request(a, "GET", path, admin, "")
+	requireStatus(t, res, 200)
+	var points []telemetry.Point
+	if err := json.Unmarshal(res.Body.Bytes(), &points); err != nil || len(points) != 7 {
+		t.Fatalf("history length %d, error %v", len(points), err)
+	}
+	for _, p := range points[1:4] {
+		if !p.Missing || p.Issue != failure || p.Reachability == nil || p.Reachability.Diagnosis != "unreachable" || p.Reachability.SSH != failure {
+			t.Fatalf("missing SSH observation lost its diagnostics: %+v", p)
+		}
+	}
+	if p := points[6]; p.Missing || p.Issue != "net_dns" || p.Reachability == nil || p.Reachability.DNS != "mismatch" || p.MemoryUsed != 12345 {
+		t.Fatalf("DNS mismatch confused with a missing observation: %+v", p)
+	}
+}
+
+func TestXHTTPAddressEditStartsFreshChecks(t *testing.T) {
+	ctx := context.Background()
+	a, admin, id := monitoredXHTTPServer(t)
+	at := time.Now().UTC().Add(-10 * time.Minute)
+	poll := func(site string) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		r := &telemetry.Reachability{DNS: "ok", Site: site, Control: "ok"}
+		if err := a.db.SaveObservation(ctx, id, telemetry.Sample{At: at, Reachability: r}, "ssh_connect_failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll("ok")
+	poll("tcp")
+	poll("tcp")
+	filter := store.TrafficFilter{ServerID: id, Since: at.Add(-time.Hour), Bucket: 60}
+	traffic, err := a.db.Traffic(ctx, admin.user, filter)
+	if err != nil || len(traffic.Checks) != 3 || traffic.Checks[1].Reachability == nil || traffic.Checks[1].Reachability.Diagnosis != "unreachable" {
+		t.Fatal("site failure under a continuing SSH problem missing in traffic history", traffic.Checks, err)
+	}
+	v := store.Server{ID: id, Name: "Xray only", Hostname: "192.0.2.16", SSHPort: 22, SSHUser: "root", AuthMethod: "key", EditRevision: 1}
+	if err := a.db.EditServer(ctx, admin.user, v, nil); err != nil {
+		t.Fatal(err)
+	}
+	poll("tcp")
+	all, err := a.db.Monitors(ctx)
+	if err != nil || len(all) != 1 || all[0].Failures != 1 || all[0].Incident {
+		t.Fatal("old failures carried to new address", all, err)
+	}
+	history, err := a.db.HostHistory(ctx, id, filter.Since)
+	if err != nil || len(history) != 4 {
+		t.Fatal("lost address history", err)
 	}
 }
 

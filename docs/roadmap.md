@@ -100,6 +100,8 @@ Before implementing, test an unchanged refresh, a replacement, and a rollback on
 
 On-demand memory diagnostics are available for deployed XHTTP servers. Track normal usage, service peaks and incident evidence separately before changing resource allocations.
 
+XHTTP monitoring now records DNS and HTTPS from the NAS independently of SSH. On the next incident, compare the affected route with another network and provider telemetry. A second automated vantage point and recurring end-to-end subscription tests remain open.
+
 The XHTTP worker now checks an active Docker daemon before retrying an existing deployment. Monitor observations expose separate SSH, Docker and memory pressure failures. Full isolation of unrelated jobs during long remote deployments remains open.
 
 Device cards include separate AWG and Xray activity. The inventory preserves the visible card across polling updates. Server forms promote the five most recently used countries and server cards show the local creation date and time. The traffic chart explains incomplete measurements.
