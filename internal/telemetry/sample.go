@@ -7,24 +7,34 @@ type Peer struct {
 	Key               string
 	RX, TX, Handshake int64
 }
+
+// Xray labels are scoped to one server. Neither labels nor per-device
+// counters belong in host history or the monitoring API.
+type XrayTraffic struct{ Up, Down int64 }
+type XrayStats struct {
+	Epoch string
+	Users map[string]XrayTraffic
+}
+
 type Sample struct {
 	At          time.Time `json:"at"`
 	Boot        string    `json:"boot"`
 	Epoch       string    `json:"epoch"`
 	Interface   string    `json:"interface"`
 	CPU, Idle   int64
-	Cores       int     `json:"cores"`
-	MemoryTotal int64   `json:"memory_total"`
-	MemoryUsed  int64   `json:"memory_used"`
-	DiskTotal   int64   `json:"disk_total"`
-	DiskUsed    int64   `json:"disk_used"`
-	RX          int64   `json:"rx"`
-	TX          int64   `json:"tx"`
-	Uptime      float64 `json:"uptime"`
-	Tunnel      bool    `json:"tunnel"`
-	Xray        *bool   `json:"xray,omitempty"`
-	Site        *bool   `json:"site,omitempty"`
-	Peers       []Peer  `json:"-"`
+	Cores       int        `json:"cores"`
+	MemoryTotal int64      `json:"memory_total"`
+	MemoryUsed  int64      `json:"memory_used"`
+	DiskTotal   int64      `json:"disk_total"`
+	DiskUsed    int64      `json:"disk_used"`
+	RX          int64      `json:"rx"`
+	TX          int64      `json:"tx"`
+	Uptime      float64    `json:"uptime"`
+	Tunnel      bool       `json:"tunnel"`
+	Xray        *bool      `json:"xray,omitempty"`
+	Site        *bool      `json:"site,omitempty"`
+	Peers       []Peer     `json:"-"`
+	XrayStats   *XrayStats `json:"-"`
 }
 type Point struct {
 	Sample
@@ -38,6 +48,7 @@ type Point struct {
 func Between(s Sample, old *Sample) Point {
 	p := Point{Sample: s}
 	p.Peers = nil
+	p.XrayStats = nil
 	if old == nil || old.Boot != s.Boot {
 		return p
 	}

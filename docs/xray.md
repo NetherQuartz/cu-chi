@@ -36,3 +36,9 @@ An existing REALITY server keeps its existing settings and links. Transport chan
 [Transport reference](https://xtls.github.io/en/config/transports/xhttp.html) · [Caddy ACME](https://caddyserver.com/docs/caddyfile/directives/tls) · [TLS-ALPN-01 challenge](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01)
 
 The [Keenetic gateway](local-gateway.md) can use one published server with its own credential. It does not import an ordinary user subscription.
+
+## Device activity
+
+For nodes deployed before activity tracking, use **Применить Xray заново** once in the server settings. This can briefly interrupt the connection. Credentials, subscription URLs and the selected transport stay the same. New deployments include tracking automatically.
+
+The first successful sample establishes a baseline. Subsequent checks run about once a minute and update the device's last activity when traffic increases. A restart, counter reset or gap longer than three minutes requires a new baseline. A short session before that baseline can go unrecorded. Refreshing a subscription alone does not count as traffic.

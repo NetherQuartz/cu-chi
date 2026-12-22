@@ -10,17 +10,18 @@ import (
 )
 
 type XNode struct {
-	Transport     string `json:"transport"`
-	Domain        string `json:"domain"`
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Host          string `json:"-"`
-	SNI           string `json:"sni"`
-	Public, Short string `json:"-"`
-	Revision      int64  `json:"revision"`
-	Applied       int64  `json:"applied"`
-	Error         string `json:"error"`
-	Published     bool   `json:"published"`
+	ActivityEnabled bool   `json:"activity_enabled"`
+	Transport       string `json:"transport"`
+	Domain          string `json:"domain"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Host            string `json:"-"`
+	SNI             string `json:"sni"`
+	Public, Short   string `json:"-"`
+	Revision        int64  `json:"revision"`
+	Applied         int64  `json:"applied"`
+	Error           string `json:"error"`
+	Published       bool   `json:"published"`
 }
 type XDevice struct {
 	ID       string `json:"device_id"`
@@ -30,7 +31,7 @@ type XDevice struct {
 }
 
 func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
-	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
+	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain,n.activity_enabled FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -38,7 +39,7 @@ func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
 	out := []XNode{}
 	for rows.Next() {
 		var n XNode
-		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain); e != nil {
+		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain, &n.ActivityEnabled); e != nil {
 			return nil, e
 		}
 		out = append(out, n)
@@ -283,6 +284,7 @@ type XWork struct {
 	Revision                   int64
 	Key                        []byte
 	Clients                    []XDevice
+	StatsLabels                map[string]string
 }
 
 func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
@@ -325,7 +327,14 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 	if failure != "" {
 		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET error=$3,retry_at=now()+interval '3 minutes' WHERE server_id=$1 AND revision=$2", w.ID, w.Revision, failure)
 	} else {
-		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET applied=GREATEST(applied,$2),sni=$3,error='' WHERE server_id=$1 AND domain=$4", w.ID, w.Revision, sni, w.Domain)
+		tag, err := tx.Exec(ctx, "UPDATE xray_nodes SET applied=$2,sni=$3,error='',activity_enabled=$5 WHERE server_id=$1 AND domain=$4 AND applied<=$2", w.ID, w.Revision, sni, w.Domain, w.StatsLabels != nil)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		e = replaceXrayCounters(ctx, tx, w)
 		if e == nil {
 			e = announceXrayAvailability(ctx, tx, w.ID)
 		}

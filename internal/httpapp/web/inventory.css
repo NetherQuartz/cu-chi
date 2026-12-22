@@ -55,6 +55,10 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 .protocol-head{gap:8px;justify-content:space-between}
 .protocol-head h4{margin:0;font-size:15px;letter-spacing:-.2px;font-weight:600}
 .protocol-info{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:baseline;color:var(--ink-muted);font-size:13px;line-height:1.5}
+.device-activity{flex-basis:100%;font-size:13px;line-height:1.5;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.device-activity.online{color:var(--ink-green);font-weight:550}
+.device-activity.online::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:#20ac65}
+.gateway-activity{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:4px 16px;margin-top:12px}
 .protocol-target,.server-meta{gap:5px 12px;line-height:1.6}
 .inventory .server-location{gap:6px}
 .protocol .card-actions{gap:5px;margin:2px 0 0}

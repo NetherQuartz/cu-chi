@@ -61,6 +61,9 @@ async function run(browser,width,role,colorScheme){
  await page.goto('http://127.0.0.1:8124/?view=traffic');
  await sel('#traffic-table .traffic-servers summary').waitFor();
  assert.equal(await sel('.traffic-servers summary').textContent(),'12 серверов');
+ await sel('#traffic-chart .legend-partial summary').click();
+ assert.match(await sel('#traffic-chart .legend-partial p').innerText(),/сброса счётчиков/);
+ await sel('#traffic-chart .legend-partial summary').click();
  await assertLayout('traffic');
  await sel('.traffic-servers summary').click();
  await sel('.traffic-servers button').first().click();

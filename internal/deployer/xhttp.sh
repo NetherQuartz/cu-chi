@@ -130,7 +130,7 @@ done
 $ready || fail xhttp_tls_failed
 
 backup "$backend"
-docker run -d "${safe[@]}" --network "$network" --name "$backend" --restart unless-stopped \
+docker run -d "${safe[@]}" --network "$network" --name "$backend" --label io.cuchi.activity=1 --restart unless-stopped \
     -v "$stage/server.json:/config.json:ro" "$image" run -c /config.json >/dev/null || fail xhttp_runtime_failed
 docker run -d "${safe[@]}" --name "$probe" --network "container:$site" \
     -v "$stage/client.json:/config.json:ro" "$image" run -c /config.json >/dev/null || fail xhttp_proxy_failed

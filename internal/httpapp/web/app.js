@@ -114,14 +114,15 @@ function openServerForm(server=null){
  editingServer=server;
  const form=$('#server-form'), fields=form.elements;
  form.reset();
+ fillServerCountries(fields.country_code,server?.country_code);
  $('#server-dialog h2').textContent=server?'Редактировать сервер':'Новый сервер';
  $('#server-pin-policy').hidden=!!server;
  fields.host_key_policy.disabled=!!server;
  $('#server-endpoint').hidden=!server?.endpoint;
  fields.endpoint.disabled=!server?.endpoint;
  fields.endpoint.required=!!server?.endpoint;
- $('#server-edit-help').hidden=!server;
  const site=server&&state.xrayNodes?.find(n=>n.id===server.id&&n.transport==='xhttp');
+ $('#server-edit-help').hidden=!server||!!site;
  $('#server-site-help').hidden=!site;
  if(site)$('#server-site-help').textContent=`Для XHTTP укажите IPv4 сервера. При смене адреса обновите A-запись домена ${site.domain}. Сам домен останется прежним.`;
  fields.ssh_port.readOnly=!!server&&(server.hardening_enabled||hardeningPending(server));

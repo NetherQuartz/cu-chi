@@ -4,16 +4,77 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"github.com/NetherQuartz/cu-chi/internal/telemetry"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/NetherQuartz/cu-chi/internal/telemetry"
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 )
 
 //go:embed monitor.sh
 var monitorScript string
+
+const monitorOutputLimit = 1 << 20
+
+var xrayCounterName = regexp.MustCompile(`^user>>>([0-9a-f]{32})>>>traffic>>>(uplink|downlink)$`)
+
+func parseXrayStats(epoch string, raw []byte) *telemetry.XrayStats {
+	if started, err := time.Parse(time.RFC3339Nano, epoch); err != nil || started.IsZero() || len(epoch) > 80 {
+		return nil
+	}
+	var response map[string]json.RawMessage
+	if json.Unmarshal(raw, &response) != nil || response == nil {
+		return nil
+	}
+	// Xray returns {} before any user traffic. A missing value on a named
+	// counter is protobuf's encoding of zero.
+	var rows []json.RawMessage
+	if len(response) > 0 && (json.Unmarshal(response["stat"], &rows) != nil || rows == nil) {
+		return nil
+	}
+	users := make(map[string]telemetry.XrayTraffic)
+	seen := make(map[string]bool)
+	for _, row := range rows {
+		var counter struct {
+			Name  string
+			Value json.RawMessage
+		}
+		if json.Unmarshal(row, &counter) != nil {
+			continue
+		}
+		match := xrayCounterName.FindStringSubmatch(counter.Name)
+		if match == nil {
+			continue
+		}
+		// Missing counters establish a zero baseline. Drop an ambiguous
+		// snapshot rather than manufacturing activity at the next poll.
+		if seen[counter.Name] {
+			return nil
+		}
+		seen[counter.Name] = true
+		var value int64
+		if counter.Value != nil {
+			n, err := strconv.ParseInt(string(counter.Value), 10, 64)
+			if err != nil || n < 0 {
+				return nil
+			}
+			value = n
+		}
+		user := users[match[1]]
+		if match[2] == "uplink" {
+			user.Up = value
+		} else {
+			user.Down = value
+		}
+		users[match[1]] = user
+	}
+	return &telemetry.XrayStats{Epoch: epoch, Users: users}
+}
 
 func (SSH) Observe(ctx context.Context, c Credentials, id string) (telemetry.Sample, error) {
 	if !idRE.MatchString(id) {
@@ -24,7 +85,7 @@ func (SSH) Observe(ctx context.Context, c Credentials, id string) (telemetry.Sam
 		return telemetry.Sample{}, err
 	}
 	defer client.Close()
-	out, err := run(ctx, client, c.User, monitorScript, []string{id}, nil)
+	out, err := runWithOutputLimit(ctx, client, c.User, monitorScript, []string{id, xray.StatsAddress}, nil, monitorOutputLimit)
 	if err != nil {
 		return telemetry.Sample{}, err
 	}
@@ -33,6 +94,15 @@ func (SSH) Observe(ctx context.Context, c Credentials, id string) (telemetry.Sam
 func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) {
 	bad := errors.New("invalid monitoring response")
 	s.At = at
+	// Ignore incomplete optional counters, even if the SSH output cap cut
+	// their header short. The base observation still requires an intact END.
+	const marker = "XRAY_STATS "
+	host, trailer, found := strings.Cut(out, "\nEND\n")
+	var stats string
+	if found && (strings.HasPrefix(trailer, marker) || strings.HasPrefix(marker, trailer)) {
+		out = host + "\nEND"
+		stats = strings.TrimPrefix(trailer, marker)
+	}
 	seen := map[string]bool{}
 	peers := map[string]*telemetry.Peer{}
 	hands := map[string]int64{}
@@ -192,6 +262,9 @@ func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) 
 	}
 	if len(peers) != len(hands) {
 		return s, bad
+	}
+	if epoch, data, ok := strings.Cut(stats, "\n"); ok && s.Xray != nil && *s.Xray {
+		s.XrayStats = parseXrayStats(epoch, []byte(data))
 	}
 	return s, nil
 }

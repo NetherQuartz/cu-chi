@@ -10,7 +10,31 @@ function locationLabel(server){
  if(!server.country_code&&!server.city)el.append(node('span','muted','Местоположение не указано'));
  return el;
 }
-async function loadCountries(){countries=await api('/countries.json');countries.sort((a,b)=>countryName(a.code).localeCompare(countryName(b.code),'ru'));for(const select of $$('.country-select'))for(const c of countries){const option=node('option','',countryName(c.code));option.value=c.code;select.append(option);}}
+async function loadCountries(){
+ countries=await api('/countries.json');
+ countries.sort((a,b)=>countryName(a.code).localeCompare(countryName(b.code),'ru'));
+}
+function fillServerCountries(select,current){
+ const remaining=new Map(countries.map(c=>[c.code,countryName(c.code)]));
+ // Keep the existing location on edit even if the country list failed to load.
+ if(current&&!remaining.has(current))remaining.set(current,countryName(current));
+ const recent=node('optgroup');
+ recent.label='Недавние';
+ for(const {country_code:code} of [...state.servers].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))){
+  if(!remaining.has(code))continue;
+  recent.append(new Option(remaining.get(code),code));
+  remaining.delete(code);
+  if(recent.childElementCount===5)break;
+ }
+ select.replaceChildren(select.options[0]);
+ let rest=select;
+ if(recent.childElementCount){
+  rest=node('optgroup');
+  rest.label='Остальные страны';
+  select.append(recent,rest);
+ }
+ for(const [code,name] of remaining)rest.append(new Option(name,code));
+}
 const byteUnits=['Б','КиБ','МиБ','ГиБ','ТиБ'];
 const countFormatter=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 function byteScale(n){
@@ -163,7 +187,11 @@ function chart({points,series,start,end,interval,label,format=bytes,windows=[]})
  legend.append(...labels);
  if(windows.some(w=>w.issue!=='unobserved'))legend.append(node('span','legend-failed','Сбой проверки'));
  if(missingBuckets||windows.some(w=>w.issue==='unobserved'))legend.append(node('span','legend-missing','Нет измерений'));
- if(samples.some(p=>p.partial))legend.append(node('span','legend-partial','Неполный интервал'));
+ if(samples.some(p=>p.partial)){
+  const detail=node('details','legend-partial');
+  detail.append(node('summary','','Неполный интервал'),node('p','small muted','Часть трафика не удалось посчитать. Так бывает при первом замере, после сброса счётчиков или пропуска проверки. Сам по себе пропуск не означает, что VPN отключался.'));
+  legend.append(detail);
+ }
  const readout=node('div','plot-readout');
  box.append(legend,graph,readout);
  if(!samples.length){

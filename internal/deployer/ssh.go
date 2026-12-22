@@ -97,12 +97,18 @@ func dial(ctx context.Context, c Credentials) (*ssh.Client, error) {
 }
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-type limitedOutput struct{ b bytes.Buffer }
+type limitedOutput struct {
+	b     bytes.Buffer
+	limit int
+}
 
 func (w *limitedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	if w.b.Len() < 16384 {
-		remaining := 16384 - w.b.Len()
+	if w.limit == 0 {
+		w.limit = 16 << 10
+	}
+	if w.b.Len() < w.limit {
+		remaining := w.limit - w.b.Len()
 		if len(p) > remaining {
 			p = p[:remaining]
 		}
@@ -111,6 +117,10 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 func run(ctx context.Context, c *ssh.Client, user, script string, args []string, input []byte) (string, error) {
+	return runWithOutputLimit(ctx, c, user, script, args, input, 0)
+}
+
+func runWithOutputLimit(ctx context.Context, c *ssh.Client, user, script string, args []string, input []byte, limit int) (string, error) {
 	session, err := c.NewSession()
 	if err != nil {
 		return "", errors.New("SSH session failed")
@@ -125,7 +135,7 @@ func run(ctx context.Context, c *ssh.Client, user, script string, args []string,
 		cmd += " " + quote(a)
 	}
 	session.Stdin = bytes.NewReader(input)
-	var out limitedOutput
+	out := limitedOutput{limit: limit}
 	session.Stdout = &out
 	session.Stderr = io.Discard
 	stop := context.AfterFunc(ctx, func() { c.Close() })

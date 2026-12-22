@@ -40,7 +40,7 @@ func (w *Worker) xrayNext(ctx context.Context) bool {
 		return false
 	}
 	defer guard.Rollback(context.Background())
-	sni, e := w.applyXray(op, remote, job)
+	sni, e := w.applyXray(op, remote, &job)
 	failure := ""
 	if e != nil {
 		failure = e.Error()
@@ -51,7 +51,7 @@ func (w *Worker) xrayNext(ctx context.Context) bool {
 	}
 	return true
 }
-func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j store.XWork) (string, error) {
+func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j *store.XWork) (string, error) {
 	t, e := w.DB.Target(ctx, j.ID)
 	if e != nil {
 		return "", errors.New("server credentials unavailable")
@@ -72,12 +72,15 @@ func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j store.XWork) (st
 		return "", errors.New("invalid Xray identity")
 	}
 	ids := []string{}
+	j.StatsLabels = make(map[string]string, len(j.Clients))
 	for _, d := range j.Clients {
 		seed, e := w.Box.Open(d.Secret, "xray-device:"+d.ID)
 		if e != nil {
 			return "", errors.New("Xray device identity unavailable")
 		}
-		ids = append(ids, xray.ClientID(seed, j.ID))
+		client := xray.ClientID(seed, j.ID)
+		ids = append(ids, client)
+		j.StatsLabels[d.ID] = xray.StatsLabel(client)
 		clear(seed)
 	}
 	switch j.Transport {

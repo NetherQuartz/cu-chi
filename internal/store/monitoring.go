@@ -164,6 +164,11 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 	if err = savePeerTraffic(ctx, tx, id, v, missed); err != nil {
 		return err
 	}
+	if transport != "" && v.XrayStats != nil && point.Issue == "" {
+		if err = saveXrayActivity(ctx, tx, id, v); err != nil {
+			return err
+		}
+	}
 	if err = retryDeviceRemoval(ctx, tx, id); err != nil {
 		return err
 	}

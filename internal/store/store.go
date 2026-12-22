@@ -30,13 +30,15 @@ type Session struct {
 	Expires time.Time
 }
 type Device struct {
-	ManagedGateway bool      `json:"managed_gateway,omitempty"`
-	ID             string    `json:"id"`
-	UserID         string    `json:"user_id"`
-	Owner          string    `json:"owner"`
-	Name           string    `json:"name"`
-	Platform       string    `json:"platform"`
-	CreatedAt      time.Time `json:"created_at"`
+	AWGActivity    DeviceActivity `json:"awg_activity"`
+	XrayActivity   DeviceActivity `json:"xray_activity"`
+	ManagedGateway bool           `json:"managed_gateway,omitempty"`
+	ID             string         `json:"id"`
+	UserID         string         `json:"user_id"`
+	Owner          string         `json:"owner"`
+	Name           string         `json:"name"`
+	Platform       string         `json:"platform"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 type Server struct {
 	Hardening
@@ -181,7 +183,7 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	return err
 }
 func (s *Store) Devices(ctx context.Context, userID string, all bool) ([]Device, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT d.id::text,d.user_id::text,u.username,d.name,d.platform,d.created_at,EXISTS(SELECT 1 FROM gateways g WHERE g.device_id=d.id) FROM devices d JOIN users u ON u.id=d.user_id WHERE ($2 OR d.user_id=$1::uuid) ORDER BY d.created_at DESC`, userID, all)
+	rows, err := s.Pool.Query(ctx, deviceListSQL, userID, all)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +191,9 @@ func (s *Store) Devices(ctx context.Context, userID string, all bool) ([]Device,
 	out := []Device{}
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Owner, &d.Name, &d.Platform, &d.CreatedAt, &d.ManagedGateway); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Owner, &d.Name, &d.Platform, &d.CreatedAt, &d.ManagedGateway,
+			&d.AWGActivity.LastSeen, &d.AWGActivity.Observed, &d.AWGActivity.Online,
+			&d.XrayActivity.LastSeen, &d.XrayActivity.Observed, &d.XrayActivity.Online); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

@@ -19,12 +19,27 @@ if [ "$(docker inspect -f '{{ index .Config.Labels "io.cuchi.server" }}' cuchi-a
   [ -z "$handshakes" ] || printf '%s\n' "$handshakes" | awk '{print "HANDSHAKE " $1 " " $2}'
  else printf 'TUNNEL 0\n'; fi
 else printf 'TUNNEL 0\n'; fi
-# Only inspect running state and ownership. Never emit a container's environment.
-if [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xray"}}' cuchi-xray 2>/dev/null)" = "true $1" ] ||
-   [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xhttp"}}' cuchi-xray 2>/dev/null)" = "true $1" ]; then
- printf 'XRAY 1\n'
-else printf 'XRAY 0\n'; fi
+# Pin the verified container ID so a concurrent rename cannot redirect docker exec.
+xray_id=
+for owner in io.cuchi.xray io.cuchi.xhttp; do
+ if info=$(docker inspect -f "{{.Id}} {{.State.Running}} {{index .Config.Labels \"$owner\"}}" cuchi-xray 2>/dev/null) &&
+    [[ ${info#* } == "true $1" ]]; then
+  xray_id=${info%% *}
+  break
+ fi
+done
+if [[ -n $xray_id ]]; then printf 'XRAY 1\n'; else printf 'XRAY 0\n'; fi
 if [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xhttp"}}' cuchi-site 2>/dev/null)" = "true $1" ]; then
  printf 'SITE 1\n'
 else printf 'SITE 0\n'; fi
 printf 'END\n'
+
+# Per-user counters are optional. Older deployments have no local stats service.
+# Release the AWG lock before querying Xray. Never reset counters on read.
+exec 9>&-
+if [[ -n $xray_id ]] &&
+   meta=$(timeout -k 1 2 docker inspect -f '{{.State.StartedAt}} {{index .Config.Labels "io.cuchi.activity"}}' "$xray_id" 2>/dev/null) &&
+   [[ ${meta#* } == 1 ]] &&
+   stats=$(timeout -k 1 4 docker exec "$xray_id" /usr/local/bin/xray api statsquery --server="$2" -timeout 2 -pattern 'user>>>' 2>/dev/null | head -c 1048576); then
+ printf 'XRAY_STATS %s\n%s\n' "${meta%% *}" "$stats"
+fi

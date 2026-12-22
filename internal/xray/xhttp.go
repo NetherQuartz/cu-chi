@@ -54,11 +54,7 @@ func XHTTPConfigs(domain, short, probe string, clients []string) ([]byte, []byte
 	if !ValidDomain(domain) || !shortID.MatchString(short) {
 		return nil, nil, errors.New("invalid XHTTP site parameters")
 	}
-	users := make([]object, 0, len(clients)+1)
-	for _, id := range clients {
-		users = append(users, object{"id": id})
-	}
-	users = append(users, object{"id": probe})
+	users := serverUsers(clients, probe, "")
 	settings := object{"host": domain, "path": XHTTPPath(short), "mode": "packet-up"}
 	inbound := object{"listen": "0.0.0.0", "port": 8081, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": object{"network": "xhttp", "security": "none", "xhttpSettings": settings}}
 	server := serverConfig(inbound)

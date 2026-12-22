@@ -69,6 +69,10 @@ The worker samples deployed servers through the same pinned SSH transport, leade
 
 Country and city are optional administrator-entered metadata. Flags are vendored ISO assets; no external icon or geolocation request occurs on page load. User traffic queries enforce owner scope in SQL, including historical/deleted-device records. Period summaries can be approximate at missed sampling intervals; they are not provider billing counters.
 
+Device cards show the latest activity across servers separately for each protocol. AWG uses the latest handshake. Xray uses the time of a sample that recorded a positive change in a device's upload or download counter. A green indicator requires recent activity and a fresh successful observation of a current credential, both within three minutes. The timestamp can remain visible after revocation or a missed check. No probe runs on the user's network.
+
+On each successful Xray deployment the worker replaces the mapping from opaque statistics labels to devices, including managed gateways. The statistics API listens only on loopback inside the container. The existing SSH monitor reads the counters without resetting them. The portal stores the baseline and last activity without adding destinations or traffic contents to the history. Missing statistics on older deployments do not fail the host check.
+
 ## Periodic health and Web Push
 
 Migrations 007–009 add health state, maintenance, per-user inbox, encrypted VAPID/subscriptions, preferences and the durable push queue. The periodic synthetic probe serializes with deployments but changes only its unique temporary peer. Its result is generation-checked again in the database. Counters and deployment generations are not reset by the probe. Failed checks are debounced into durable incident transitions; management failures do not imply data-plane failure.

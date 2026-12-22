@@ -58,7 +58,7 @@ docker run --rm "${safe[@]}" -v "$stage/server.json:/config.json:ro" "$image" ru
 if exists "$name"; then docker rename "$name" "$previous"; fi
 swapped=true
 if exists "$previous"; then docker stop "$previous" >/dev/null; fi
-docker run -d "${safe[@]}" --name "$name" --restart unless-stopped -p 443:8443/tcp -v "$stage/server.json:/config.json:ro" "$image" run -c /config.json >/dev/null
+docker run -d "${safe[@]}" --name "$name" --label io.cuchi.activity=1 --restart unless-stopped -p 443:8443/tcp -v "$stage/server.json:/config.json:ro" "$image" run -c /config.json >/dev/null
 docker run -d "${safe[@]}" --name "$probe" --network "container:$name" -v "$stage/client.json:/config.json:ro" "$image" run -c /config.json >/dev/null
 pid=$(docker inspect -f '{{.State.Pid}}' "$name")
 verified=false

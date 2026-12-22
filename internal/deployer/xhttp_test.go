@@ -146,6 +146,9 @@ func TestXHTTPDeployment(t *testing.T) {
 		client = bytes.Replace(client, []byte(`"tlsSettings":{`), []byte(`"tlsSettings":{"certificates":[{"usage":"verify","certificate":`+string(caLines)+`}],`), 1)
 		if broken {
 			client = bytes.ReplaceAll(client, []byte(probe), []byte(cryptobox.ID()))
+		} else if len(users) > 0 {
+			// Simulate actual device traffic on the existing test request.
+			client = bytes.Replace(client, []byte(probe), []byte(users[0]), 1)
 		}
 		data, err := siteArchive(server, client, config)
 		if err != nil {
@@ -170,8 +173,11 @@ func TestXHTTPDeployment(t *testing.T) {
 		return string(b)
 	}
 	apply("1", nil, false)
+	checkXrayStats(t, backend, "")
 	web := container(site)
-	apply("2", []string{cryptobox.ID()}, false)
+	device := cryptobox.ID()
+	apply("2", []string{device}, false)
+	checkXrayStats(t, backend, device)
 	active := container(backend)
 	if container(site) != web {
 		t.Fatal("client update restarted the site")

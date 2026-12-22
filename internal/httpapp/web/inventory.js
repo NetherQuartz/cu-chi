@@ -31,14 +31,33 @@ function disclosure(label,content){
  block.append(node('summary','',label),content);
  return block;
 }
+// Keep the visible card nearest the top in place even if earlier cards grow,
+// arrive or disappear. At the list header leave new items and filters visible.
+function inventoryAnchor(root,items){
+ if(window.scrollY<=0)return;
+ const list=root.getBoundingClientRect();
+ if(!list.height)return;
+ if(list.top>=0)return {node:root,top:list.top};
+ const ids=new Set(items.map(item=>item.id));
+ let anchor;
+ for(const card of root.children){
+  const {top,bottom}=card.getBoundingClientRect();
+  if(top>=innerHeight)break;
+  if(bottom<=0||!ids.has(card.dataset.key))continue;
+  if(!anchor||Math.abs(top)<Math.abs(anchor.top))anchor={id:card.dataset.key,top};
+  if(top>=0)break;
+ }
+ return anchor;
+}
 // Keep open sections and keyboard focus when a background refresh changes data.
 function updateInventory(root,items,render){
  const fragment=document.createDocumentFragment(),previous=new Map([...root.children].map(c=>[c.dataset.key,c]));
- const focus=document.activeElement;
+ const focus=document.activeElement,anchor=inventoryAnchor(root,items);
  let replacement;
  for(const item of items){
   const card=render(item),prior=previous.get(item.id);
   card.dataset.key=item.id;
+  if(anchor&&item.id===anchor.id)anchor.node=card;
   if(prior){
    const expanded=new Set($$('details[open] > summary',prior).map(el=>el.textContent));
    for(const el of $$('details > summary',card))if(expanded.has(el.textContent))el.parentElement.open=true;
@@ -51,6 +70,10 @@ function updateInventory(root,items,render){
  }
  root.replaceChildren(fragment);
  replacement?.focus({preventScroll:true});
+ if(anchor?.node){
+  const delta=anchor.node.getBoundingClientRect().top-anchor.top;
+  if(Math.abs(delta)>0.5)window.scrollBy(0,delta);
+ }
 }
 function matches(query,...fields){
  return fields.join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
@@ -115,6 +138,10 @@ function deviceCard(device){
  card.append(head);
  if(device.managed_gateway){
   if(adminView())head.append(actionButton('К шлюзам',()=>changeView('gateways')));
+  const activity=node('div','gateway-activity');
+  showActivity(activity,device.awg_activity,'AmneziaWG');
+  showActivity(activity,device.xray_activity,'Xray');
+  if(activity.childElementCount)card.append(activity);
   return card;
  }
  const profiles=state.profiles.filter(p=>p.device_id===device.id);
@@ -142,6 +169,22 @@ function protocolSection(name,status,tone){
  box.append(top,info,controls);
  return {box,info,controls};
 }
+const activityTime=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short'});
+function showActivity(parent,activity,protocol='',configured=false){
+ if(!activity||(!configured&&!activity.last_seen&&!activity.observed))return;
+ const online=activity.online&&activity.observed&&activity.last_seen;
+ const line=node('p','device-activity'+(online?' online':''));
+ const prefix=protocol?protocol+' · ':'';
+ if(activity.last_seen){
+  const stamp=node('time','',activityTime.format(new Date(activity.last_seen)));
+  stamp.dateTime=activity.last_seen;
+  line.append(prefix+(online?'В сети':'Был в сети')+' · ',stamp);
+ }else{
+  line.textContent=prefix+(activity.observed?'Пока без активности':'Нет данных об активности');
+ }
+ line.title='В сети — активность за последние 3 минуты при свежем замере. AWG учитывает рукопожатия, Xray — передачу данных. Время указано по вашему часовому поясу.';
+ parent.append(line);
+}
 function awgSection(device,profiles){
  const current=profiles.find(p=>p.desired),ready=current?.state==='ready';
  const moved=current&&state.vpn.available&&current.server_id!==state.vpn.server_id;
@@ -150,6 +193,7 @@ function awgSection(device,profiles){
   applying?['Выпуск…','progress']:current.state==='archived'?['Перевыпустите','warning']:
   current.update_required?['Обновите','warning']:['Готов','positive'];
  const {box,info,controls}=protocolSection('AmneziaWG',label,tone);
+ showActivity(info,device.awg_activity,'',ready);
  if(current){
   const service=state.services.find(s=>s.id===current.server_id);
   const meta=node('div','protocol-target');
@@ -204,6 +248,7 @@ function xraySection(device,grant){
  const [status,tone]=!grant?['Без подписки']:!grant.desired?['Отзыв…']:
   active.length?['Готов','positive']:!servers.length?[preview?'Для проверки':'Нет серверов']:['Выпуск…','progress'];
  const {box,info,controls}=protocolSection('Xray',status,tone);
+ showActivity(info,device.xray_activity,'',active.length>0);
  const path=`/api/devices/${device.id}/xray`;
  if(!servers.length){
   info.append(node('p','muted small',preview&&(!grant||grant.desired)?
@@ -288,8 +333,11 @@ function serverCard(server){
  const card=node('article','server-card'),head=node('header','inventory-head'),name=node('div','identity');
  name.append(node('h3','',server.name));
  head.append(name);card.append(head);
+ const created=node('time','server-created small muted',`Добавлен ${dateLabel(server.created_at)}`);
+ if(server.created_at)created.dateTime=server.created_at;
  if(server.deleted_at){
-  name.append(node('p','small muted',dateLabel(server.deleted_at)));
+  if(server.created_at)name.append(created);
+  name.append(node('p','small muted',`Удалён ${dateLabel(server.deleted_at)}`));
   if(state.monitors.some(m=>m.server_id===server.id&&m.latest)){
    card.append(disclosure('Последние измерения',serverMonitoring(server)));
   }
@@ -312,6 +360,7 @@ function serverCard(server){
  const meta=node('div','server-meta');
  meta.append(node('p','server-address',`${server.ssh_user}@${server.hostname}:${server.ssh_port}`));
  if(server.country_code||server.city)meta.append(locationLabel(server));
+ if(server.created_at)meta.append(created);
  card.append(meta);
  if(busy||pending)card.append(statusTag(pending?'Настраивается защита':labels[job?.status]||'Выполняется','progress'));
  if(server.hardening_state==='failed')card.append(node('p','form-error','Не удалось изменить защиту VPS'));
@@ -364,6 +413,7 @@ function serverCard(server){
  const auth=server.ssh_auth_method==='password'?'Пароль':server.ssh_auth_method==='saved_key'?`Ключ «${key?.name||'Сохранённый'}»`:'Отдельный SSH-ключ';
  const pin=server.host_key_policy==='tofu'?'запомнен при первом подключении':'указан вручную';
  settings.append(tools,disclosure(`${auth} · отпечаток хоста ${pin}`,node('code','',server.host_key_fingerprint)));
+ if(xray?.applied&&!xray.activity_enabled)settings.append(node('p','small muted','Для отслеживания активности устройств один раз примените Xray заново. Подписки сохранятся.'));
  if(job)settings.append(node('p','small muted',`Последнее задание · ${labels[job.status]} · попытка ${job.attempts} · ${dateLabel(job.created_at)}`));
  renderHardening(settings,server,busy);
  if(awg&&server.vpn_state==='ready')settings.append(egressControl(server,busy));

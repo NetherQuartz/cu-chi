@@ -5,21 +5,23 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const root=path.join(__dirname,'../internal/httpapp/web');
 const now=new Date().toISOString();
-const base={ssh_user:'root',ssh_port:22,ssh_auth_method:'saved_key',hostname:'192.0.2.1',host_key_fingerprint:'example'};
+const base={ssh_user:'root',ssh_port:22,ssh_auth_method:'saved_key',ssh_key_id:'key',hostname:'192.0.2.1',host_key_fingerprint:'example',edit_revision:2};
 const servers=[
- {...base,id:'a',name:'Север',endpoint:'awg.example',is_default:true,vpn_state:'ready',country_code:'FI',city:'Хельсинки',vpn_port:51820,hardening_enabled:true},
- {...base,id:'x',hostname:'192.0.2.2',name:'Запад',vpn_state:'checked'},
- {...base,id:'n',hostname:'192.0.2.3',name:'Новый',vpn_state:'new'},
- {id:'z',name:'Старый (удалён)',deleted_at:now}
+ {...base,id:'a',name:'Север',endpoint:'awg.example',is_default:true,vpn_state:'ready',country_code:'FI',city:'Хельсинки',vpn_port:51820,hardening_enabled:true,created_at:'2025-01-01T10:00:00Z'},
+ {...base,id:'x',hostname:'192.0.2.2',name:'Запад',vpn_state:'checked',country_code:'NL',created_at:'2025-01-03T10:00:00Z'},
+ {...base,id:'n',hostname:'192.0.2.3',name:'Новый',vpn_state:'new',country_code:'NL',created_at:'2025-01-02T10:00:00Z'},
+ {id:'z',name:'Старый (удалён)',deleted_at:now,country_code:'DE',created_at:'2025-01-01T11:00:00Z'}
 ];
 const xray={id:'x',name:'Запад',transport:'xhttp',domain:'site.example',applied:4,revision:4,published:true};
 async function run(browser,width,role,colorScheme){
  const context=await browser.newContext({viewport:{width,height:900},colorScheme,serviceWorkers:'block'});
  const page=await context.newPage(),errors=[],mutations=[];
+ let inventory=servers;
  page.setDefaultTimeout(3800);
  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message,e.stack);});
  const devices=[
-  {id:'d',user_id:'me',name:'Телефон',platform:'android',owner:'Alice'},
+  {id:'d',user_id:'me',name:'Телефон',platform:'android',owner:'Alice',
+   awg_activity:{observed:true,online:true,last_seen:now},xray_activity:{observed:true,online:false,last_seen:'2025-01-03T10:00:00Z'}},
   {id:'m',user_id:'me',name:'Рабочий ноутбук',platform:'macos',owner:'Alice'}
  ];
  const tablet={id:'r',user_id:'other',name:'Планшет',platform:'ios',owner:'Bob'};
@@ -42,7 +44,8 @@ async function run(browser,width,role,colorScheme){
   if(url.searchParams.get('qr'))return r.fulfill({path:path.join(root,'icon-192.png')});
   const data={
    '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
-   '/api/devices':devices,'/api/profiles':profiles,'/api/admin/servers':servers,'/api/admin/xray':[xray],
+   '/api/devices':devices,'/api/profiles':profiles,'/api/admin/servers':inventory,'/api/admin/xray':[xray],
+   '/api/admin/ssh-keys':[{id:'key',name:'Тестовый ключ',server_count:3}],
    '/api/services':[servers[0]],'/api/health':[{server_id:'a',checked_at:now,result:'ok'}],
    '/api/xray':{devices:[{device_id:'d',revision:4,desired:true}],servers:[xray],archived_servers:{}},
    '/api/devices/d/xray/import':{subscription:'https://portal.example/sub',links:['example']},
@@ -65,6 +68,17 @@ async function run(browser,width,role,colorScheme){
  await sel('#devices .device-card').first().waitFor();
  await assertLayout('devices');
  assert.equal(await sel('[data-key="d"] .protocol').count(),2);
+ const presence=sel('[data-key="d"] .device-activity');
+ assert.equal(await presence.count(),2);
+ assert.match(await presence.first().innerText(),/В сети/);
+ assert.match(await presence.last().innerText(),/Был в сети/);
+ assert.equal(await presence.last().locator('time').getAttribute('datetime'),'2025-01-03T10:00:00Z');
+ devices[0].awg_activity={observed:false,online:false,last_seen:now};
+ devices[0].xray_activity={observed:true,online:true,last_seen:now};
+ await page.evaluate(()=>loadDevices());
+ assert.equal(await sel('[data-key="d"] .device-activity.online').count(),1);
+ assert.match(await presence.last().innerText(),/В сети/);
+ assert.match(await presence.first().innerText(),/Был в сети/);
  assert.equal(await sel('[data-key="m"] .progress').count(),1);
  assert.equal(await sel('[data-key="r"]').count(),0);
  await sel('[data-key="d"]').getByText('Подписка и QR').click();
@@ -109,13 +123,66 @@ async function run(browser,width,role,colorScheme){
   await sel('[data-view="servers"]').click();
   await sel('#servers .server-card').first().waitFor();
   await assertLayout('servers');
+  assert.equal(await sel('#servers [data-key="a"] .server-created').getAttribute('datetime'),servers[0].created_at);
+  assert.match(await sel('#servers [data-key="a"] .server-created').innerText(),/Добавлен .*2025.*\d\d:\d\d/);
   assert.equal(await sel('#servers .server-card').count(),3);
   assert.doesNotMatch(await sel('[data-key="a"]').textContent(),/Xray/);
   assert.doesNotMatch(await sel('[data-key="x"]').textContent(),/AWG|WARP|Amnezia/);
+  const form=sel('#server-form'),country=form.locator('[name=country_code]'),method=form.locator('[name=ssh_auth_method]');
+  const saveServer=async(verb,path)=>{
+   const saved=page.waitForRequest(r=>r.method()===verb&&new URL(r.url()).pathname===path);
+   await form.locator('[type=submit]').click();
+   const data=(await saved).postDataJSON();
+   await form.waitFor({state:'hidden'});
+   return data;
+  };
+  await sel('#add').click();
+  await form.waitFor();
+  assert.equal(await country.inputValue(),'');
+  assert.deepEqual(await country.locator('optgroup[label="Недавние"] option').evaluateAll(opts=>opts.map(o=>o.value)),['NL','DE','FI']);
+  const codes=await country.evaluate(s=>Array.from(s.options,o=>o.value));
+  assert.equal(new Set(codes).size,codes.length);
+  assert.ok(codes.includes('JP'));
+  await form.locator('[name=name]').fill('Тест');
+  await form.locator('[name=hostname]').fill('192.0.2.4');
+  await country.selectOption('NL');
+  await form.locator('[name=host_key_policy]').selectOption('manual');
+  assert.equal(await form.locator('[name=host_key_fingerprint]').isVisible(),true);
+  await form.locator('[name=host_key_policy]').selectOption('tofu');
+  assert.deepEqual(await saveServer('POST','/api/admin/servers'),{
+   name:'Тест',hostname:'192.0.2.4',ssh_port:22,ssh_user:'root',country_code:'NL',city:'',
+   host_key_policy:'tofu',ssh_auth_method:'saved_key',ssh_key_id:'key'
+  });
   const x=sel('[data-key="x"]');
   await x.locator('.server-settings > summary').click();
   await page.evaluate(()=>loadServers());
   assert.equal(await x.getByText('Скрыть из подписок').isVisible(),true);
+  await x.getByText('Редактировать').click();
+  await form.waitFor();
+  assert.equal(await form.locator('[name=host_key_policy]').isVisible(),false);
+  assert.match(await form.locator('#server-site-help').innerText(),/site\.example/);
+  assert.equal(await country.inputValue(),'NL');
+  await country.selectOption('JP');
+  await method.selectOption('key');
+  assert.equal(await form.locator('[name=private_key]').isVisible(),true);
+  await method.selectOption('password');
+  await form.locator('[name=password]').fill('test-only');
+  assert.deepEqual(await saveServer('PUT','/api/admin/servers/x'),{
+   name:'Запад',hostname:'192.0.2.2',ssh_port:22,ssh_user:'root',country_code:'JP',city:'',
+   ssh_auth_method:'password',password:'test-only',edit_revision:2
+  });
+  inventory=[];
+  await page.evaluate(()=>loadServers());
+  await sel('#empty-add-server').click();
+  await form.waitFor();
+  assert.equal(await form.locator('[name=host_key_policy]').isVisible(),true);
+  assert.equal(await form.locator('#server-site-help').isVisible(),false);
+  assert.equal(await country.locator('optgroup').count(),0);
+  assert.equal(await country.inputValue(),'');
+  assert.equal(await method.inputValue(),'saved_key');
+  await page.keyboard.press('Escape');
+  inventory=servers;
+  await page.evaluate(()=>loadServers());
   await sel('[data-filter="new"]').click();
   const first=sel('[data-key="n"]');
   await first.getByText('Развернуть Xray').click();
@@ -127,6 +194,7 @@ async function run(browser,width,role,colorScheme){
   await page.keyboard.press('Escape');
   await sel('[data-filter="archive"]').click();
   assert.equal(await sel('#servers [data-key="z"]').count(),1);
+  assert.match(await sel('#servers [data-key="z"]').innerText(),/Добавлен .*2025[\s\S]*Удалён /);
   await sel('[data-view="gateways"]').click();
   await sel('#gateways .device-card').waitFor();
   await assertLayout('gateways');

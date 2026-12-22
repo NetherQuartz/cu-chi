@@ -3,13 +3,40 @@ package deployer
 import (
 	"archive/tar"
 	"bytes"
-	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
-	"github.com/NetherQuartz/cu-chi/internal/xray"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 )
+
+func checkXrayStats(t *testing.T, container, id string) {
+	t.Helper()
+	started, err := exec.Command("docker", "inspect", "-f", "{{.State.StartedAt}}", container).Output()
+	if err != nil {
+		t.Fatal("could not read Xray startup time", err)
+	}
+	raw, err := exec.Command("docker", "exec", container, "/usr/local/bin/xray", "api", "statsquery", "--server="+xray.StatsAddress, "-timeout", "2", "-pattern", "user>>>").Output()
+	if err != nil {
+		t.Fatal("could not read local Xray statistics", err)
+	}
+	stats := parseXrayStats(strings.TrimSpace(string(started)), raw)
+	if stats == nil {
+		t.Fatal("production monitor did not recognize Xray statistics")
+	}
+	if id == "" {
+		if len(stats.Users) != 0 {
+			t.Fatal("health check counted as device traffic")
+		}
+		return
+	}
+	traffic := stats.Users[xray.StatsLabel(id)]
+	if len(stats.Users) != 1 || traffic.Up <= 0 || traffic.Down <= 0 {
+		t.Fatal("missing Xray user traffic or unexpected counter names")
+	}
+}
 
 // Run the actual production installer on the disposable Ubuntu GitHub runner.
 func TestXrayDeployment(t *testing.T) {
@@ -29,11 +56,13 @@ func TestXrayDeployment(t *testing.T) {
 	}
 	k := xray.Generate()
 	for _, domain := range strings.Fields(string(out)) {
-		uuid := cryptobox.ID()
-		server, client, e := xray.Configs(k, domain, uuid, nil)
+		probe, device := cryptobox.ID(), cryptobox.ID()
+		server, client, e := xray.Configs(k, domain, probe, []string{device})
 		if e != nil {
 			t.Fatal(e)
 		}
+		// Exercise counters on the installer's existing HTTPS test request.
+		client = bytes.Replace(client, []byte(probe), []byte(device), 1)
 		var b bytes.Buffer
 		tw := tar.NewWriter(&b)
 		for name, data := range map[string][]byte{"server.json": server, "client.json": client} {
@@ -45,6 +74,7 @@ func TestXrayDeployment(t *testing.T) {
 		cmd.Stdin = &b
 		out, e := cmd.CombinedOutput()
 		if e == nil && strings.Contains(string(out), "CUCHI_XRAY_OK") {
+			checkXrayStats(t, "cuchi-xray", device)
 			return
 		}
 		t.Logf("apply on %s: %s", domain, out)
