@@ -14,6 +14,21 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 )
 
+func readEgress(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var v struct {
+		Mode        string `json:"mode"`
+		AcceptTerms bool   `json:"accept_terms"`
+	}
+	if !decode(w, r, &v) {
+		return "", false
+	}
+	if (v.Mode != "direct" && v.Mode != "warp") || v.Mode == "warp" && !v.AcceptTerms {
+		apiError(w, 400, "Выберите режим выхода и подтвердите условия WARP")
+		return "", false
+	}
+	return v.Mode, true
+}
+
 func (a *App) vpnRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/servers/{id}/egress", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		id := r.PathValue("id")
@@ -21,18 +36,11 @@ func (a *App) vpnRoutes(mux *http.ServeMux) {
 			apiError(w, 404, "Сервер не найден")
 			return
 		}
-		var v struct {
-			Mode        string `json:"mode"`
-			AcceptTerms bool   `json:"accept_terms"`
-		}
-		if !decode(w, r, &v) {
+		mode, ok := readEgress(w, r)
+		if !ok {
 			return
 		}
-		if (v.Mode != "direct" && v.Mode != "warp") || v.Mode == "warp" && !v.AcceptTerms {
-			apiError(w, 400, "Выберите режим выхода и подтвердите условия WARP")
-			return
-		}
-		j, err := a.db.QueueEgress(r.Context(), s.User, id, v.Mode)
+		j, err := a.db.QueueEgress(r.Context(), s.User, id, mode)
 		if a.vpnError(w, err) {
 			return
 		}

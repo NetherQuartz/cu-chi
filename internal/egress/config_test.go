@@ -16,6 +16,22 @@ func TestParseRestrictedProfile(t *testing.T) {
 	if strings.Contains(c.WireGuard, "::/0") || strings.Contains(c.WireGuard, "DNS") || !strings.Contains(c.WireGuard, "PersistentKeepalive = 25") {
 		t.Fatal("unsafe normalization")
 	}
+	private, public, endpoint, err := c.WireGuardPeer()
+	if err != nil || private != key.Private || public != peer.Public || endpoint != "engage.cloudflareclient.com:2408" {
+		t.Fatal("normalized peer fields changed")
+	}
+	for _, invalid := range []Config{
+		{},
+		{WireGuard: c.WireGuard, Address: "172.16.0.2/24"},
+		{WireGuard: strings.Replace(c.WireGuard, "engage.cloudflareclient.com", "localhost", 1), Address: c.Address},
+		{WireGuard: c.WireGuard + "PostUp = something\n", Address: c.Address},
+		{WireGuard: c.WireGuard + strings.Repeat("#", 8192), Address: c.Address},
+	} {
+		private, public, endpoint, err = invalid.WireGuardPeer()
+		if err != ErrConfig || private != "" || public != "" || endpoint != "" {
+			t.Fatal("invalid configuration produced peer credentials")
+		}
+	}
 	for name, bad := range map[string]string{
 		"hook":             strings.Replace(raw, "[Peer]", "PostUp = echo secret\n[Peer]", 1),
 		"duplicate":        raw + "[Peer]\n",

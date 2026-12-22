@@ -13,7 +13,8 @@ import (
 	"testing"
 )
 
-func TestSSHMigrationPreservesExistingCredential(t *testing.T) {
+func isolatedStorePool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL required")
@@ -23,12 +24,12 @@ func TestSSHMigrationPreservesExistingCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	t.Cleanup(root.Close)
 	schema := "test_migration_" + strings.ReplaceAll(cryptobox.ID(), "-", "")
 	if _, err = root.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	defer root.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+	t.Cleanup(func() { root.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE") })
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,14 @@ func TestSSHMigrationPreservesExistingCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func TestSSHMigrationPreservesExistingCredential(t *testing.T) {
+	ctx := context.Background()
+	pool := isolatedStorePool(t)
+	var err error
 	if _, err = pool.Exec(ctx, "CREATE TABLE schema_migrations(name text PRIMARY KEY,checksum text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
 		t.Fatal(err)
 	}

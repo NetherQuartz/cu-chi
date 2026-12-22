@@ -32,10 +32,21 @@ function renderXrayServer(card,server,controls,tools,busy){
    address.classList.add('text-button');
   }
   line.append(address);
+  if(n.applied>0){
+   const applied=n.applied_egress_mode||'direct',desired=n.egress_mode||'direct';
+   const route=egressName(applied);
+   line.append(node('span','xray-egress',applied===desired?route:`Подтверждён ${route} · запрошен ${egressName(desired)}`));
+  }
  }
  card.append(line);
- if(n.error)card.append(node('p','form-error',`${xrayErrors[n.error]||n.error} Повтор через 3 минуты.`));
- else if(!ready)card.append(statusTag('Настраиваем Xray…','progress'));
+ const exitError=n.egress_error||(egressErrors[n.error]?n.error:'');
+ if(exitError){
+  const rolledBack=n.egress_error&&n.egress_mode==='direct'&&n.applied_egress_mode==='direct';
+  const retry=rolledBack?' Для повторной попытки выберите «Выход через WARP» в управлении сервером.':'';
+  card.append(node('p','form-error','Не удалось изменить выход Xray. '+(xrayErrors[exitError]||egressError(exitError))+retry));
+ }
+ if(n.error&&n.error!==exitError)card.append(node('p','form-error',`${xrayErrors[n.error]||n.error} Повтор через 3 минуты.`));
+ if(!n.error&&!ready)card.append(statusTag('Настраиваем Xray…','progress'));
  if(site&&!n.published&&ready)controls.append(actionButton('Проверить на устройстве',()=>openXrayPreview(server,n)));
  if(site&&n.applied>0){
   const check=node('button','button secondary','Диагностика памяти');
@@ -50,7 +61,7 @@ function renderXrayServer(card,server,controls,tools,busy){
   await loadServers();
  });
  retry.disabled=hardeningPending(server)||(!ready&&!n.error);
- (n.error?controls:tools).append(retry);
+ (n.error&&n.error!==exitError?controls:tools).append(retry);
  if(site&&!n.applied&&n.error){
   const edit=actionButton('Исправить домен',()=>openXraySetup(server,n));
   edit.disabled=hardeningPending(server);

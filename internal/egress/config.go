@@ -21,10 +21,28 @@ type Config struct {
 }
 
 func Parse(raw string) (Config, error) {
+	return parse(raw, make(map[string]map[string]string))
+}
+
+// WireGuardPeer returns validated fields for a userspace implementation.
+// The normalized wg setconf format stores the tunnel address separately.
+func (c Config) WireGuardPeer() (privateKey, publicKey, endpoint string, err error) {
+	if len(c.WireGuard)+len(c.Address) > 8192 {
+		return "", "", "", ErrConfig
+	}
+	fields := make(map[string]map[string]string)
+	raw := strings.Replace(c.WireGuard, "[Interface]\n", "[Interface]\nAddress = "+c.Address+"\n", 1)
+	if checked, err := parse(raw, fields); err != nil || checked != c {
+		return "", "", "", ErrConfig
+	}
+	return fields["Interface"]["PrivateKey"], fields["Peer"]["PublicKey"], fields["Peer"]["Endpoint"], nil
+}
+
+func parse(raw string, fields map[string]map[string]string) (Config, error) {
 	if len(raw) > 8192 {
 		return Config{}, ErrConfig
 	}
-	fields := map[string]map[string]string{"Interface": {}, "Peer": {}}
+	fields["Interface"], fields["Peer"] = map[string]string{}, map[string]string{}
 	seen := map[string]bool{}
 	section := ""
 	scan := bufio.NewScanner(strings.NewReader(raw))

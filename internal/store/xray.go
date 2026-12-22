@@ -10,18 +10,21 @@ import (
 )
 
 type XNode struct {
-	ActivityEnabled bool   `json:"activity_enabled"`
-	Transport       string `json:"transport"`
-	Domain          string `json:"domain"`
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Host            string `json:"-"`
-	SNI             string `json:"sni"`
-	Public, Short   string `json:"-"`
-	Revision        int64  `json:"revision"`
-	Applied         int64  `json:"applied"`
-	Error           string `json:"error"`
-	Published       bool   `json:"published"`
+	EgressMode        string `json:"egress_mode"`
+	AppliedEgressMode string `json:"applied_egress_mode"`
+	EgressError       string `json:"egress_error"`
+	ActivityEnabled   bool   `json:"activity_enabled"`
+	Transport         string `json:"transport"`
+	Domain            string `json:"domain"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Host              string `json:"-"`
+	SNI               string `json:"sni"`
+	Public, Short     string `json:"-"`
+	Revision          int64  `json:"revision"`
+	Applied           int64  `json:"applied"`
+	Error             string `json:"error"`
+	Published         bool   `json:"published"`
 }
 type XDevice struct {
 	ID       string `json:"device_id"`
@@ -31,7 +34,8 @@ type XDevice struct {
 }
 
 func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
-	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain,n.activity_enabled FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
+	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain,n.activity_enabled,
+ n.egress_mode,n.applied_egress_mode,n.egress_error FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -39,7 +43,8 @@ func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
 	out := []XNode{}
 	for rows.Next() {
 		var n XNode
-		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain, &n.ActivityEnabled); e != nil {
+		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain, &n.ActivityEnabled,
+			&n.EgressMode, &n.AppliedEgressMode, &n.EgressError); e != nil {
 			return nil, e
 		}
 		out = append(out, n)
@@ -137,6 +142,44 @@ func (s *Store) XDeployConfigured(ctx context.Context, u User, id string, key []
 	}
 	if e = audit(ctx, tx, u.ID, "xray.deploy", id); e != nil {
 		return e
+	}
+	return tx.Commit(ctx)
+}
+
+// QueueXrayEgress changes only the node revision. Keep the identity, device
+// grants, publication and any legacy AWG configuration on the same host.
+func (s *Store) QueueXrayEgress(ctx context.Context, u User, id, mode string) error {
+	if u.Role != "admin" || (mode != "direct" && mode != "warp") {
+		return ErrConflict
+	}
+	tx, err := vpnTx(ctx, s)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var ready, duplicate, awgDirect bool
+	err = tx.QueryRow(ctx, `SELECT n.transport='xhttp' AND n.applied>0,
+ n.egress_mode=$2 AND n.error='' AND n.egress_error='',
+ s.egress_mode='direct' AND s.applied_egress_mode='direct' AND s.desired_generation=s.applied_generation
+ FROM xray_nodes n JOIN servers s ON n.server_id=s.id
+ WHERE n.server_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF n`, id, mode).Scan(&ready, &duplicate, &awgDirect)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	// The single WARP registration may still be in use by an older AWG
+	// snapshot even after the administrator has requested direct again.
+	if !ready || duplicate || mode == "warp" && !awgDirect {
+		return ErrConflict
+	}
+	if _, err = tx.Exec(ctx, `UPDATE xray_nodes SET egress_mode=$2,revision=nextval('xray_revision'),
+ retry_at=now(),error='',egress_error='' WHERE server_id=$1`, id, mode); err != nil {
+		return err
+	}
+	if err = audit(ctx, tx, u.ID, "server.xray_egress_"+mode+"_queued", id); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -281,6 +324,9 @@ func (s *Store) ArchivedXServers(ctx context.Context, u User) (map[string][]stri
 
 type XWork struct {
 	ID, SNI, Transport, Domain string
+	EgressMode                 string
+	warpAttempt                int64
+	firstWarpAttempt           bool
 	Revision                   int64
 	Key                        []byte
 	Clients                    []XDevice
@@ -293,9 +339,24 @@ func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
 		return w, e
 	}
 	defer tx.Rollback(ctx)
-	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity,transport,domain FROM xray_nodes WHERE revision>applied AND retry_at<=now() ORDER BY retry_at,server_id LIMIT 1`).Scan(&w.ID, &w.SNI, &w.Revision, &w.Key, &w.Transport, &w.Domain)
+	var enablingWarp bool
+	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity,transport,domain,egress_mode,warp_attempt,
+ egress_mode='warp' AND applied_egress_mode='direct' FROM xray_nodes
+ WHERE revision>applied AND retry_at<=now() ORDER BY retry_at,server_id LIMIT 1`).Scan(
+		&w.ID, &w.SNI, &w.Revision, &w.Key, &w.Transport, &w.Domain, &w.EgressMode, &w.warpAttempt, &enablingWarp)
 	if e != nil {
 		return w, e
+	}
+	// Record a possible transition before SSH. After a lost acknowledgement,
+	// even a clean failure on a retry cannot prove the live mode is direct.
+	if enablingWarp {
+		w.firstWarpAttempt = w.warpAttempt == 0
+		// The same revision can be claimed again after a worker restart.
+		e = tx.QueryRow(ctx, `UPDATE xray_nodes SET warp_attempt=nextval('xray_revision')
+ WHERE server_id=$1 RETURNING warp_attempt`, w.ID).Scan(&w.warpAttempt)
+		if e != nil {
+			return w, e
+		}
 	}
 	rows, e := tx.Query(ctx, `SELECT device_id,secret FROM xray_devices WHERE desired
  UNION ALL SELECT g.device_id,p.secret FROM gateway_xray_peers p
@@ -325,9 +386,34 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 	}
 	defer tx.Rollback(ctx)
 	if failure != "" {
-		_, e = tx.Exec(ctx, "UPDATE xray_nodes SET error=$3,retry_at=now()+interval '3 minutes' WHERE server_id=$1 AND revision=$2", w.ID, w.Revision, failure)
+		// These results guarantee that no switch took place or that the
+		// previous release was restored. A failed trial must not keep future
+		// grants and revocations from reaching a working direct deployment.
+		safeFailure := w.firstWarpAttempt && (failure == "warp_registration_failed" ||
+			failure == "warp_configuration_invalid" || failure == "warp_egress_failed")
+		if safeFailure {
+			tag, err := tx.Exec(ctx, `UPDATE xray_nodes SET warp_attempt=0
+ WHERE server_id=$1 AND warp_attempt=$2`, w.ID, w.warpAttempt)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+		}
+		_, e = tx.Exec(ctx, `UPDATE xray_nodes SET error=$3,retry_at=now()+interval '3 minutes',
+ egress_error=CASE WHEN egress_mode<>applied_egress_mode THEN $3 ELSE egress_error END,
+ egress_mode=CASE WHEN $4 THEN applied_egress_mode ELSE egress_mode END,
+ revision=CASE WHEN $4 THEN nextval('xray_revision') ELSE revision END
+ WHERE server_id=$1 AND revision=$2 AND applied<$2`, w.ID, w.Revision, failure, safeFailure)
 	} else {
-		tag, err := tx.Exec(ctx, "UPDATE xray_nodes SET applied=$2,sni=$3,error='',activity_enabled=$5 WHERE server_id=$1 AND domain=$4 AND applied<=$2", w.ID, w.Revision, sni, w.Domain, w.StatsLabels != nil)
+		if w.EgressMode == "" {
+			w.EgressMode = "direct"
+		}
+		// New grants or an explicit mode change can arrive while SSH is in
+		// flight. Confirm the snapshot actually installed, never the latest wish.
+		tag, err := tx.Exec(ctx, `UPDATE xray_nodes SET applied=$2,sni=$3,activity_enabled=$5,applied_egress_mode=$6,
+ error=CASE WHEN revision=$2 THEN '' ELSE error END,
+ egress_error=CASE WHEN egress_mode=$6 AND applied_egress_mode<>$6 AND (revision=$2 OR error='') THEN '' ELSE egress_error END,
+ warp_attempt=CASE WHEN warp_attempt=$7 OR $6='warp' THEN 0 ELSE warp_attempt END
+ WHERE server_id=$1 AND domain=$4 AND applied<$2 AND revision>=$2`, w.ID, w.Revision, sni, w.Domain, w.StatsLabels != nil, w.EgressMode, w.warpAttempt)
 		if err != nil {
 			return err
 		}

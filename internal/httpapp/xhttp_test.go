@@ -14,6 +14,91 @@ import (
 
 const hiddenSite = `{"transport":"xhttp","domain":" Site.Example ","published":false}`
 
+func TestXHTTPWarpEgress(t *testing.T) {
+	a, admin, id, _, _ := vpnSetup(t)
+	ctx := context.Background()
+	user := account(t, a, "user")
+	dev := deviceFor(t, a, user, "Phone")
+	route := "/api/admin/servers/" + id + "/xray"
+	set := route + "/egress"
+	const enable = `{"mode":"warp","accept_terms":true}`
+	const disable = `{"mode":"direct"}`
+	node := func() store.XNode {
+		t.Helper()
+		res := request(a, "GET", "/api/admin/xray", admin, "")
+		requireStatus(t, res, 200)
+		var nodes []store.XNode
+		if err := json.Unmarshal(res.Body.Bytes(), &nodes); err != nil || len(nodes) != 1 {
+			t.Fatal("missing node", err)
+		}
+		return nodes[0]
+	}
+	finish := func(mode, failure string) {
+		t.Helper()
+		w, err := a.db.XNext(ctx)
+		if err != nil || w.ID != id || w.EgressMode != mode {
+			t.Fatal("bad XHTTP snapshot", err)
+		}
+		if err = a.db.XFinish(ctx, w, w.Domain, failure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireStatus(t, request(a, "POST", route, admin, hiddenSite), 204)
+	requireStatus(t, request(a, "POST", set, admin, enable), 409)
+	finish("direct", "")
+	requireStatus(t, request(a, "POST", route+"-publication", admin, `{"published":true}`), 204)
+	grant := "/api/devices/" + dev + "/xray"
+	requireStatus(t, request(a, "POST", grant, user, ""), 204)
+	finish("direct", "")
+	links := func() string {
+		t.Helper()
+		r := request(a, "GET", grant+"/import", user, "")
+		requireStatus(t, r, 200)
+		var data struct {
+			Links        []string
+			Subscription string
+		}
+		if json.Unmarshal(r.Body.Bytes(), &data) != nil || len(data.Links) != 1 || data.Subscription == "" {
+			t.Fatal("missing subscription")
+		}
+		return data.Subscription + data.Links[0]
+	}
+	before := links()
+	noCSRF := admin
+	noCSRF.csrf = ""
+	for _, who := range []identity{user, noCSRF} {
+		requireStatus(t, request(a, "POST", set, who, enable), 403)
+	}
+	for _, bad := range []string{`{"mode":"warp"}`, `{"mode":"invalid","accept_terms":true}`} {
+		requireStatus(t, request(a, "POST", set, admin, bad), 400)
+	}
+	requireStatus(t, request(a, "POST", set, admin, enable), 202)
+	requireStatus(t, request(a, "POST", set, admin, enable), 409)
+	if n := node(); n.EgressMode != "warp" || n.AppliedEgressMode != "direct" || n.Applied >= n.Revision {
+		t.Fatal("premature WARP confirmation")
+	}
+	finish("warp", "warp_egress_failed")
+	if n := node(); n.EgressMode != "direct" || n.AppliedEgressMode != "direct" || n.EgressError != "warp_egress_failed" {
+		t.Fatal("first failed apply should preserve last direct mode and report failure")
+	}
+	requireStatus(t, request(a, "POST", set, admin, enable), 202)
+	finish("warp", "")
+	if n := node(); n.EgressMode != "warp" || n.AppliedEgressMode != "warp" || n.EgressError != "" || n.Applied != n.Revision || !n.Published {
+		t.Fatal("WARP not applied")
+	}
+	if before != links() {
+		t.Fatal("egress switch changed device subscription")
+	}
+	if target, err := a.db.Target(ctx, id); err != nil || target.EgressMode != "direct" || target.AppliedEgressMode != "direct" {
+		t.Fatal("AWG egress changed", err)
+	}
+	requireStatus(t, request(a, "POST", set, admin, disable), 202)
+	finish("direct", "")
+	if n := node(); n.AppliedEgressMode != "direct" || before != links() {
+		t.Fatal("egress disable changed device credentials")
+	}
+}
+
 func TestXHTTPPrivateTrialAndPublication(t *testing.T) {
 	a, admin, id, _, _ := vpnSetup(t)
 	ctx := context.Background()

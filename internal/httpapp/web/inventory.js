@@ -389,7 +389,7 @@ function serverCard(server){
   deploy.disabled=busy||pending||server.hardening_enabled&&!awg;
   (empty||server.vpn_state!=='ready'?controls:tools).append(deploy);
   if(awg){
-   const route=server.applied_egress_mode==='warp'?'WARP':'прямой выход';
+   const route=egressName(server.applied_egress_mode);
    card.append(node('p','small muted',`AWG 3.1 · UDP/${server.vpn_port} · ${route}`));
    if(server.vpn_state==='ready'&&!server.is_default){
     const main=actionButton('Сделать основным AWG',()=>{
@@ -417,6 +417,7 @@ function serverCard(server){
  if(job)settings.append(node('p','small muted',`Последнее задание · ${labels[job.status]} · попытка ${job.attempts} · ${dateLabel(job.created_at)}`));
  renderHardening(settings,server,busy);
  if(awg&&server.vpn_state==='ready')settings.append(egressControl(server,busy));
+ if(xray?.transport==='xhttp'&&xray.applied>0)settings.append(egressControl(server,busy,xray));
  card.append(settings);
  if(!empty)card.append(serverMonitoring(server));
  return card;

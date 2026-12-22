@@ -12,6 +12,20 @@ import (
 )
 
 func (a *App) xrayRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /api/admin/servers/{id}/xray/egress", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
+		id := r.PathValue("id")
+		if !uuidRE.MatchString(id) {
+			apiError(w, 404, "Сервер не найден")
+			return
+		}
+		mode, ok := readEgress(w, r)
+		if !ok {
+			return
+		}
+		if !a.vpnError(w, a.db.QueueXrayEgress(r.Context(), s.User, id, mode)) {
+			jsonResponse(w, 202, map[string]string{"status": "queued"})
+		}
+	}))
 	m.HandleFunc("GET /api/xray", a.auth(false, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		nodes, e := a.db.XNodes(r.Context())
 		if a.vpnError(w, e) {

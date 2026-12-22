@@ -17,6 +17,7 @@ async function run(browser,width,role,colorScheme){
  const context=await browser.newContext({viewport:{width,height:900},colorScheme,serviceWorkers:'block'});
  const page=await context.newPage(),errors=[],mutations=[];
  let inventory=servers;
+ let xrayAdmin={...xray,egress_mode:'direct',applied_egress_mode:'direct'};
  page.setDefaultTimeout(3800);
  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message,e.stack);});
  const devices=[
@@ -39,12 +40,13 @@ async function run(browser,width,role,colorScheme){
   if(q.method()!=='GET'&&p!=='/api/session/activity'){
    mutations.push([q.method(),p+url.search,q.headers()['x-csrf-token']]);
    if(p==='/api/devices/r'){devices.pop();return r.fulfill({status:202,json:{pending:true}});}
+   if(p.endsWith('/egress'))return r.fulfill({status:202,json:{status:'queued'}});
    return r.fulfill({status:204});
   }
   if(url.searchParams.get('qr'))return r.fulfill({path:path.join(root,'icon-192.png')});
   const data={
    '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
-   '/api/devices':devices,'/api/profiles':profiles,'/api/admin/servers':inventory,'/api/admin/xray':[xray],
+   '/api/devices':devices,'/api/profiles':profiles,'/api/admin/servers':inventory,'/api/admin/xray':[xrayAdmin],
    '/api/admin/ssh-keys':[{id:'key',name:'Тестовый ключ',server_count:3}],
    '/api/services':[servers[0]],'/api/health':[{server_id:'a',checked_at:now,result:'ok'}],
    '/api/xray':{devices:[{device_id:'d',revision:4,desired:true}],servers:[xray],archived_servers:{}},
@@ -127,7 +129,7 @@ async function run(browser,width,role,colorScheme){
   assert.match(await sel('#servers [data-key="a"] .server-created').innerText(),/Добавлен .*2025.*\d\d:\d\d/);
   assert.equal(await sel('#servers .server-card').count(),3);
   assert.doesNotMatch(await sel('[data-key="a"]').textContent(),/Xray/);
-  assert.doesNotMatch(await sel('[data-key="x"]').textContent(),/AWG|WARP|Amnezia/);
+  assert.doesNotMatch(await sel('[data-key="x"]').textContent(),/AWG|Amnezia/);
   const form=sel('#server-form'),country=form.locator('[name=country_code]'),method=form.locator('[name=ssh_auth_method]');
   const saveServer=async(verb,path)=>{
    const saved=page.waitForRequest(r=>r.method()===verb&&new URL(r.url()).pathname===path);
@@ -157,6 +159,87 @@ async function run(browser,width,role,colorScheme){
   await x.locator('.server-settings > summary').click();
   await page.evaluate(()=>loadServers());
   assert.equal(await x.getByText('Скрыть из подписок').isVisible(),true);
+  const exit=x.getByRole('group',{name:'Выход в интернет · Xray'});
+  const warp=exit.getByRole('button',{name:'Выход через WARP'});
+  const direct=exit.getByRole('button',{name:'Прямой выход'});
+  const dialog=sel('#egress-dialog'),terms=dialog.locator('[name=accept_terms]');
+  const submit=dialog.locator('[type=submit]');
+  const sendEgress=async(path,mode)=>{
+   const next=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname===path);
+   await submit.click();
+   assert.deepEqual((await next).postDataJSON(),{mode,accept_terms:mode==='warp'});
+   await dialog.waitFor({state:'hidden'});
+   assert.deepEqual(mutations.at(-1),['POST',path,'token']);
+  };
+  const updateXray=async change=>{
+   xrayAdmin={...xrayAdmin,...change};
+   await page.evaluate(()=>loadServers());
+  };
+  assert.equal(await direct.isDisabled(),true);
+  await warp.click();
+  assert.match(await dialog.innerText(),/WARP для Xray/);
+  assert.match(await dialog.innerText(),/«Запад»/);
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  if(process.env.CUCHI_SCREENSHOTS)await dialog.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'xray-egress-'+width+'.png')});
+  const before=mutations.length;
+  await submit.click();
+  assert.equal(await terms.evaluate(el=>el.validity.valueMissing),true);
+  assert.equal(mutations.length,before);
+  await terms.check();
+  const xrayPath='/api/admin/servers/x/xray/egress';
+  await sendEgress(xrayPath,'warp');
+  await updateXray({revision:5,egress_mode:'warp'});
+  assert.match(await x.locator('.xray-egress').innerText(),/прямой выход · запрошен WARP/);
+  assert.match(await exit.innerText(),/Запрошен WARP · применяется/);
+  assert.equal(await warp.isDisabled(),true);
+  assert.equal(await direct.isEnabled(),true);
+  await updateXray({error:'warp_egress_failed',egress_error:'warp_egress_failed'});
+  assert.equal(await x.getByText(/Проверка выхода через WARP не прошла/).count(),1);
+  assert.doesNotMatch(await x.innerText(),/Повтор через|warp_egress_failed/);
+  assert.match(await exit.innerText(),/Запрошен WARP · не подтверждён/);
+  assert.equal(await warp.isEnabled(),true);
+  // A rollback can clear the runtime error but retain a registration error.
+  await updateXray({error:'',revision:6,applied:6,egress_mode:'direct',egress_error:'warp_registration_failed'});
+  assert.match(await x.innerText(),/Не удалось зарегистрировать WARP/);
+  assert.match(await x.innerText(),/выберите «Выход через WARP»/);
+  assert.equal(await x.locator('.xray-egress').innerText(),'прямой выход');
+  await assertLayout('servers');
+  await warp.click();
+  assert.equal(await terms.isChecked(),false);
+  await terms.check();
+  await sendEgress(xrayPath,'warp');
+  await updateXray({applied:7,revision:7,egress_mode:'warp',applied_egress_mode:'warp',egress_error:''});
+  assert.equal(await x.locator('.xray-egress').innerText(),'WARP');
+  assert.equal(await warp.isDisabled(),true);
+  assert.equal(await x.locator('.form-error').count(),0);
+  await direct.click();
+  assert.equal(await terms.isVisible(),false);
+  assert.equal(await terms.isDisabled(),true);
+  await sendEgress(xrayPath,'direct');
+  // A mixed legacy VPS must not use its WARP registration twice.
+  inventory=servers.map(s=>s.id==='x'?{...s,vpn_state:'ready',endpoint:'mixed.example',vpn_port:51820}:s);
+  await updateXray({revision:8,egress_mode:'direct'});
+  const mixedAWG=x.getByRole('group',{name:'Выход в интернет · AmneziaWG'});
+  assert.equal(await mixedAWG.getByText('Выход через WARP').isDisabled(),true);
+  inventory=inventory.map(s=>s.id==='x'?{...s,egress_mode:'warp'}:s);
+  await updateXray({applied:8,applied_egress_mode:'direct'});
+  assert.equal(await warp.isDisabled(),true);
+  assert.match(await exit.innerText(),/сначала переключите AmneziaWG/);
+  inventory=servers;
+  await updateXray({applied:0});
+  assert.equal(await x.locator('.xray-egress').count(),0);
+  assert.equal(await exit.count(),0);
+  await updateXray({applied:7,transport:'reality'});
+  assert.doesNotMatch(await x.textContent(),/WARP/);
+  await updateXray({...xray,egress_mode:'direct',applied_egress_mode:'direct'});
+  const awg=sel('#servers [data-key="a"]');
+  await awg.locator('.server-settings > summary').click();
+  await awg.getByRole('group',{name:'Выход в интернет · AmneziaWG'}).getByText('Выход через WARP').click();
+  assert.match(await dialog.innerText(),/WARP для AmneziaWG/);
+  assert.equal(await terms.isChecked(),false);
+  await terms.check();
+  await sendEgress('/api/admin/servers/a/egress','warp');
+  await awg.locator('.server-settings > summary').click();
   await x.getByText('Редактировать').click();
   await form.waitFor();
   assert.equal(await form.locator('[name=host_key_policy]').isVisible(),false);

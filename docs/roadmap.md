@@ -44,7 +44,7 @@ Detailed requirements: [health and notifications](health-notifications.md). Moni
 ## Egress and protocol adapters
 
 - WARP real external AWG forwarding, UDP DNS/TLS, large transfers, restart and failure/rollback passed on a dedicated Ubuntu 26.04 VPS; QUIC-specific and native-client UI checks remain.
-- Per-server direct/WARP policy is implemented, direct by default. NAS rollout is pending; no family VPS was switched.
+- Per-server direct/WARP policy is implemented, direct by default. The family AWG VPS uses WARP. Hosted XHTTP now has an independent exit selector with a guarded deployment check.
 - Xray/VLESS subscriptions are implemented for REALITY and XHTTP with TLS. Per-client counters currently cover AmneziaWG.
 
 ## Deliberately outside the first release

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 	"github.com/NetherQuartz/cu-chi/internal/xray"
 	"golang.org/x/crypto/ssh"
 )
@@ -98,15 +99,23 @@ func siteConfig(domain, short string) string {
 	return strings.NewReplacer("{{DOMAIN}}", domain, "{{SHORT}}", short).Replace(caddyTemplate)
 }
 
-func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision int64, k xray.Identity, domain string, users []string, probe string, initial bool) (string, error) {
+func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision int64, k xray.Identity, domain string, users []string, probe string, initial bool, warp *egress.Config) (string, error) {
 	ip, err := netip.ParseAddr(c.Host)
 	if err != nil || !ip.Is4() || c.Port == 443 || !idRE.MatchString(id) || revision <= 0 {
 		return "", errors.New("invalid XHTTP deployment")
 	}
-	server, cl, err := xray.XHTTPConfigs(domain, k.Short, probe, users)
+	var server, cl []byte
+	mode := "direct"
+	if warp != nil {
+		mode = "warp"
+		server, cl, err = xray.XHTTPWarpConfigs(domain, k.Short, probe, users, *warp)
+	} else {
+		server, cl, err = xray.XHTTPConfigs(domain, k.Short, probe, users)
+	}
 	if err != nil {
 		return "", err
 	}
+	defer clear(server)
 	// A broken resolver must not by itself block later client revocations.
 	if initial {
 		dns, done := context.WithTimeout(ctx, 10*time.Second)
@@ -120,6 +129,7 @@ func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision in
 	if err != nil {
 		return "", err
 	}
+	defer clear(bundle)
 	client, err := dial(ctx, c)
 	if err != nil {
 		return "", err
@@ -130,7 +140,7 @@ func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision in
 			return "", err
 		}
 	}
-	out, err := run(ctx, client, c.User, xhttpApply, []string{id, strconv.FormatInt(revision, 10), xray.Image, siteImage, domain}, bundle)
+	out, err := run(ctx, client, c.User, xhttpApply, []string{id, strconv.FormatInt(revision, 10), xray.Image, siteImage, domain, mode}, bundle)
 	if err != nil {
 		return "", err
 	}

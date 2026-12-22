@@ -51,6 +51,10 @@ func XHTTPLink(id, domain, short, label string) string {
 // bridge. The probe shares Caddy's network namespace and verifies the real
 // certificate and hostname while avoiding dependence on provider hairpin NAT.
 func XHTTPConfigs(domain, short, probe string, clients []string) ([]byte, []byte, error) {
+	return xhttpConfigs(domain, short, probe, clients, nil)
+}
+
+func xhttpConfigs(domain, short, probe string, clients []string, setExit func(object) error) ([]byte, []byte, error) {
 	if !ValidDomain(domain) || !shortID.MatchString(short) {
 		return nil, nil, errors.New("invalid XHTTP site parameters")
 	}
@@ -58,6 +62,11 @@ func XHTTPConfigs(domain, short, probe string, clients []string) ([]byte, []byte
 	settings := object{"host": domain, "path": XHTTPPath(short), "mode": "packet-up"}
 	inbound := object{"listen": "0.0.0.0", "port": 8081, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": object{"network": "xhttp", "security": "none", "xhttpSettings": settings}}
 	server := serverConfig(inbound)
+	if setExit != nil {
+		if err := setExit(server); err != nil {
+			return nil, nil, err
+		}
+	}
 	outbound := xhttpOutbound("127.0.0.1", 8443, probe, domain, short)
 	a, err := json.Marshal(server)
 	if err != nil {

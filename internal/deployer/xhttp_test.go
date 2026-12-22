@@ -39,6 +39,41 @@ func TestSiteDNS(t *testing.T) {
 	}
 }
 
+func TestXHTTPCheckEgress(t *testing.T) {
+	_, after, ok := strings.Cut(xhttpApply, "check_egress() {")
+	check, _, end := strings.Cut(after, "\nverified=false")
+	if !ok || !end {
+		t.Fatal("missing egress check")
+	}
+	script := `set -euo pipefail
+pid=42
+egress=$1
+nsenter() {
+ [[ "$*" == *"--socks5-hostname 127.0.0.1:1080"* ]] || return 1
+ case "${!#}" in
+ https://1.1.1.1/cdn-cgi/trace) [[ $egress == warp ]] || return 1; printf '%s\n' "$trace_result";;
+ https://example.org/) [[ $web_result == ok ]];;
+ *) return 1;;
+ esac
+}
+trace_result=$2
+web_result=$3
+check_egress() {` + check + "\ncheck_egress"
+	for _, tt := range []struct {
+		mode, trace, web string
+		pass             bool
+	}{
+		{"direct", "", "ok", true}, {"warp", "warp=on", "ok", true}, {"warp", "warp=plus", "ok", true},
+		{"warp", "warp=on", "failed", false}, {"warp", "warp=off", "ok", false}, {"warp", "notwarp=on", "ok", false},
+		{"warp", "warp=online", "ok", false}, {"warp", "", "ok", false},
+	} {
+		out, err := exec.Command("bash", "-c", script, "--", tt.mode, tt.trace, tt.web).CombinedOutput()
+		if (err == nil) != tt.pass || len(out) != 0 {
+			t.Errorf("%+v exit=%v output bytes=%d", tt, err, len(out))
+		}
+	}
+}
+
 func TestXHTTPBusyLeavesRuntimeAlone(t *testing.T) {
 	before, _, ok := strings.Cut(xhttpApply, "# shellcheck")
 	if !ok {
@@ -142,13 +177,13 @@ func TestXHTTPDeployment(t *testing.T) {
 		t.Fatal("invalid ACME site configuration")
 	}
 	script := strings.ReplaceAll(xhttpApply, "cuchi-", prefix)
-	script = script[:strings.Index(script, "base=")] + "base=\"$6/node\"\n" + script[strings.Index(script, "backend="):]
+	script = script[:strings.Index(script, "base=")] + "base=\"$7/node\"\n" + script[strings.Index(script, "backend="):]
 	script = script[:strings.Index(script, "exec 9>")] + script[strings.Index(script, "docker info"):]
 
 	script = strings.Replace(script, `if ! exists "$site" &&`, `if false &&`, 1)
 	script = strings.Replace(script, `-p 443:8443/tcp`, `-p 127.0.0.1::8443/tcp`, 1)
-	script = strings.Replace(script, `web_args=(`, `web_args=(-v "$6/site.key:/fixture/site.key:ro" -v "$6/site.pem:/fixture/site.pem:ro" `, 1)
-	script = strings.Replace(script, `--resolve "$domain:443:127.0.0.1"`, `--cacert "$6/root.pem" --connect-to "$domain:443:127.0.0.1:$(docker port "$site" 8443/tcp | cut -d: -f2)"`, 1)
+	script = strings.Replace(script, `web_args=(`, `web_args=(-v "$7/site.key:/fixture/site.key:ro" -v "$7/site.pem:/fixture/site.pem:ro" `, 1)
+	script = strings.Replace(script, `--resolve "$domain:443:127.0.0.1"`, `--cacert "$7/root.pem" --connect-to "$domain:443:127.0.0.1:$(docker port "$site" 8443/tcp | cut -d: -f2)"`, 1)
 	script = strings.ReplaceAll(script, "--silent", "--silent --show-error")
 	script = strings.Replace(script, "{1..60}", "{1..8}", 1)
 	if runtime.GOOS == "darwin" {
@@ -198,7 +233,7 @@ func TestXHTTPDeployment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		install := run(script, id, rev, xray.Image, siteImage, domain, root)
+		install := run(script, id, rev, xray.Image, siteImage, domain, "direct", root)
 		install.Stdin = bytes.NewReader(data)
 		out, err := install.CombinedOutput()
 		if broken {

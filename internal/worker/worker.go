@@ -169,33 +169,9 @@ func (w *Worker) Execute(ctx context.Context, j store.Job, t store.Target) error
 
 	var warp egress.Config
 	if t.EgressMode == "warp" {
-		if len(t.EncryptedWarp) == 0 {
-			remote, ok := w.Remote.(interface {
-				RegisterWarp(context.Context, deployer.Credentials, string, string) (string, error)
-			})
-			if !ok {
-				return errors.New("WARP registration is unavailable")
-			}
-			raw, err := remote.RegisterWarp(ctx, c, t.ID, w.Image)
-			if err != nil {
-				return err
-			}
-			if _, err = egress.Parse(raw); err != nil {
-				return errors.New("warp_configuration_invalid")
-			}
-			t.EncryptedWarp, err = w.DB.SaveWarpConfig(ctx, t.ID, w.Box.Seal([]byte(raw), "warp:"+t.ID))
-			if err != nil {
-				return errors.New("cannot save WARP configuration")
-			}
-		}
-		raw, err := w.Box.Open(t.EncryptedWarp, "warp:"+t.ID)
+		warp, err = w.warpProfile(ctx, t, c)
 		if err != nil {
-			return errors.New("cannot decrypt WARP configuration")
-		}
-		warp, err = egress.Parse(string(raw))
-		clear(raw)
-		if err != nil {
-			return errors.New("warp_configuration_invalid")
+			return err
 		}
 	}
 	probe := awg.NewKeys()
@@ -306,4 +282,38 @@ func (w *Worker) credentials(t store.Target) (deployer.Credentials, []byte, erro
 		c.Key = nil
 	}
 	return c, key, nil
+}
+
+// warpProfile uses one encrypted registration per VPS. The registration
+// helper image runs once on the target, independently of the ingress type.
+func (w *Worker) warpProfile(ctx context.Context, t store.Target, c deployer.Credentials) (egress.Config, error) {
+	if len(t.EncryptedWarp) == 0 {
+		remote, ok := w.Remote.(interface {
+			RegisterWarp(context.Context, deployer.Credentials, string, string) (string, error)
+		})
+		if !ok {
+			return egress.Config{}, errors.New("WARP registration is unavailable")
+		}
+		raw, err := remote.RegisterWarp(ctx, c, t.ID, w.Image)
+		if err != nil {
+			return egress.Config{}, err
+		}
+		if _, err = egress.Parse(raw); err != nil {
+			return egress.Config{}, errors.New("warp_configuration_invalid")
+		}
+		t.EncryptedWarp, err = w.DB.SaveWarpConfig(ctx, t.ID, w.Box.Seal([]byte(raw), "warp:"+t.ID))
+		if err != nil {
+			return egress.Config{}, errors.New("cannot save WARP configuration")
+		}
+	}
+	raw, err := w.Box.Open(t.EncryptedWarp, "warp:"+t.ID)
+	if err != nil {
+		return egress.Config{}, errors.New("cannot decrypt WARP configuration")
+	}
+	warp, err := egress.Parse(string(raw))
+	clear(raw)
+	if err != nil {
+		return egress.Config{}, errors.New("warp_configuration_invalid")
+	}
+	return warp, nil
 }

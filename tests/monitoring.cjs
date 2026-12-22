@@ -127,7 +127,8 @@ async function run(browser,width,role,colorScheme){
   // The SSH failure continued but the independent HTTPS result changed.
   assert.equal(await x.locator('.plot-failed').count(),6);
   assert.equal(await x.locator('.plot-unobserved').count(),3);
-  assert.doesNotMatch(await x.textContent(),/AWG|WARP|Amnezia|NaN|undefined/);
+  assert.doesNotMatch(await x.textContent(),/AWG|Amnezia|NaN|undefined/);
+  assert.equal(await x.locator('.xray-egress').textContent(),'прямой выход');
   assert.match(await x.locator('.host-event').first().innerText(),/SSH[\s\S]*нет соединения с портом HTTPS · контрольный сайт отвечает/);
   await x.locator('.host-events summary').click();
   await x.locator('.host-event-list').waitFor();

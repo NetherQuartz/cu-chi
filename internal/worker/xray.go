@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 	"github.com/NetherQuartz/cu-chi/internal/store"
 	"github.com/NetherQuartz/cu-chi/internal/xray"
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,7 @@ import (
 )
 
 type siteRemote interface {
-	ApplyXHTTP(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string, bool) (string, error)
+	ApplyXHTTP(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string, bool, *egress.Config) (string, error)
 }
 type xrayRemote interface {
 	ApplyXray(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string) (string, error)
@@ -89,8 +90,23 @@ func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j *store.XWork) (s
 		if !ok {
 			return "", errors.New("XHTTP deployment unavailable")
 		}
-		return site.ApplyXHTTP(ctx, c, j.ID, j.Revision, k, j.Domain, ids, cryptobox.ID(), j.SNI == "")
+		var warp *egress.Config
+		switch j.EgressMode {
+		case "warp":
+			cfg, err := w.warpProfile(ctx, t, c)
+			if err != nil {
+				return "", err
+			}
+			warp = &cfg
+		case "direct":
+		default:
+			return "", errors.New("invalid XHTTP egress mode")
+		}
+		return site.ApplyXHTTP(ctx, c, j.ID, j.Revision, k, j.Domain, ids, cryptobox.ID(), j.SNI == "", warp)
 	case "reality", "":
+		if j.EgressMode != "" && j.EgressMode != "direct" {
+			return "", errors.New("invalid REALITY egress mode")
+		}
 		return r.ApplyXray(ctx, c, j.ID, j.Revision, k, j.SNI, ids, cryptobox.ID())
 	default:
 		return "", errors.New("unknown Xray transport")

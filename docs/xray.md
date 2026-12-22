@@ -39,6 +39,8 @@ The [Keenetic gateway](local-gateway.md) can use one published server with its o
 
 ## Memory on XHTTP hosts
 
+For optional per-node Cloudflare exit, verification and downgrade precautions see [WARP egress](warp-egress.md#xhttp-exit). The XHTTP subscription and the existing memory ceilings stay the same.
+
 The two long-running containers share a 1 GiB budget on a dedicated family VPS. Docker caps Caddy at 384 MiB and Xray at 640 MiB. Their Go runtimes get softer targets of 256 and 448 MiB respectively. The gap allows for allocations outside the Go heap and transient growth. These are initial operating limits for a small deployment. They do not guarantee that an overloaded process will stay up. Docker can restart a killed container, dropping its connections. Neither container uses swap. The host swap configuration, AWG, gateways and REALITY are unchanged.
 
 The first successful XHTTP apply after the upgrade replaces both containers once. To schedule it deliberately use **Серверы → Управление сервером → Применить Xray заново** during a quiet period. Certificate storage, device credentials and links survive. The site stays up on subsequent profile updates unless its content, image or budget changes. An unsuccessful probe restores the previous containers.

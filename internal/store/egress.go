@@ -16,17 +16,23 @@ func (s *Store) QueueEgress(ctx context.Context, u User, id, mode string) (strin
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	var ready, busy bool
+	var ready, busy, xrayWarp bool
 	var failure string
 	var desired, applied string
-	err = tx.QueryRow(ctx, `SELECT vpn_state='ready',egress_mode,applied_egress_mode,vpn_error,EXISTS(SELECT 1 FROM jobs WHERE server_id=servers.id AND status IN ('queued','running')) FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&ready, &desired, &applied, &failure, &busy)
+	err = tx.QueryRow(ctx, `SELECT vpn_state='ready',egress_mode,applied_egress_mode,vpn_error,
+ EXISTS(SELECT 1 FROM jobs WHERE server_id=servers.id AND status IN ('queued','running')),
+ EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=servers.id AND
+   (egress_mode='warp' OR applied_egress_mode='warp' OR warp_attempt<>0))
+ FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&ready, &desired, &applied, &failure, &busy, &xrayWarp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", err
 	}
-	if !ready {
+	// Legacy mixed nodes share one registration. Never run two WARP peers
+	// with its key, including while a previous change remains unconfirmed.
+	if !ready || mode == "warp" && xrayWarp {
 		return "", ErrConflict
 	}
 	if mode == desired && (busy || mode == applied && failure == "") {
