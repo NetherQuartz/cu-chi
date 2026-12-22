@@ -54,6 +54,11 @@ function svgNode(tag,attrs={}){const e=document.createElementNS('http://www.w3.o
 
 const hostIssues={
  collection_failed:'Не удалось получить данные по SSH',
+ ssh_connect_failed:'Нет соединения с SSH-портом',
+ ssh_handshake_failed:'Не удалось установить сеанс SSH',
+ monitor_timeout:'Проверка VPS не завершилась за 25 секунд',
+ docker_unavailable:'SSH отвечает, но Docker недоступен',
+ memory_pressure:'Процессы на VPS ждут освобождения оперативной памяти',
  host_key_mismatch:'Ключ SSH не совпадает',
  credentials_unavailable:'Данные для входа недоступны',
  xray_stopped:'Не запущен контейнер Xray',
@@ -345,6 +350,7 @@ function serverMonitoring(server){
    if(m.incident&&!m.error)labels.push('ждём повторной проверки');
    if(server.endpoint)labels.push(v.tunnel?'интерфейс AWG поднят':'нет интерфейса AWG');
    if(xray&&v.xray)labels.push(xray.transport==='xhttp'&&v.site?'контейнеры Xray и сайта запущены':'контейнер Xray запущен');
+   if(xray&&v.xray_rss)labels.push('RAM · Xray '+bytes(v.xray_rss)+(xray.transport==='xhttp'&&v.caddy_rss?' · Caddy '+bytes(v.caddy_rss):''));
    labels.push(dateLabel(m.succeeded_at));
    status.append(node('span','',labels.join(' · ')));
   }

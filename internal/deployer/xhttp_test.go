@@ -38,6 +38,49 @@ func TestSiteDNS(t *testing.T) {
 	}
 }
 
+func TestXHTTPBusyLeavesRuntimeAlone(t *testing.T) {
+	before, _, ok := strings.Cut(xhttpApply, "# shellcheck")
+	if !ok {
+		t.Fatal("expected lock before deployment")
+	}
+	script := "flock(){ [[ $* == '-w 5 9' ]] && return 1; return 0; }\n" + strings.Replace(before, "/run/lock/cuchi-xray.lock", "/dev/null", 1)
+	out, err := exec.Command("bash", "-c", script, "--", "fixture", "19", "image", "web", "www.example.com").CombinedOutput()
+	if err == nil || strings.TrimSpace(string(out)) != "CUCHI_ERROR_xhttp_busy" {
+		t.Fatalf("unexpected busy result: %v %q", err, out)
+	}
+}
+
+func TestXHTTPPreflight(t *testing.T) {
+	const script = `
+systemctl() { [[ "$MODE" != stopped ]]; }
+docker() { echo "$1" >&3; [[ "$MODE" != "$1" ]]; }
+timeout() {
+    [[ "$1 $2 $3" == "-k 1 4" ]] || return 2
+    shift 3
+    "$@"
+}
+exec 3>&1
+` + xhttpPreflight
+	for _, tt := range []struct {
+		mode, want string
+		failed     bool
+	}{
+		{"stopped", "CUCHI_XHTTP_READY", false},
+		{"empty", "info ps CUCHI_XHTTP_READY", false},
+		{"info", "info CUCHI_ERROR_docker_unavailable", true},
+		{"ps", "info ps CUCHI_ERROR_docker_unavailable", true},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			cmd := exec.Command("/bin/bash", "-c", script)
+			cmd.Env = append(os.Environ(), "MODE="+tt.mode)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != tt.failed || strings.Join(strings.Fields(string(out)), " ") != tt.want {
+				t.Fatalf("preflight %q: %v", out, err)
+			}
+		})
+	}
+}
+
 func fixtureTLS(t *testing.T, root, domain string) []byte {
 	t.Helper()
 	now := time.Now()

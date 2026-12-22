@@ -1,5 +1,15 @@
 set -euo pipefail
 export LC_ALL=C
+# Under sustained memory stalls even starting Docker can take minutes. Read
+# kernel counters with shell builtins before spawning any additional process.
+if [[ -r /proc/pressure/memory ]]; then
+ while read -r kind short _; do
+  if [[ $kind == full && $short =~ ^avg10=([0-9]+)\. && ${BASH_REMATCH[1]} -ge 20 ]]; then
+   echo CUCHI_ERROR_memory_pressure
+   exit 1
+  fi
+ done </proc/pressure/memory
+fi
 exec 9>/run/lock/cuchi-awg.lock
 flock -w 2 9
 printf 'BOOT %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
@@ -10,6 +20,11 @@ awk '{print "UPTIME " $1}' /proc/uptime
 iface=$(ip -o -4 route show default | awk 'NR==1{for(i=1;i<=NF;i++)if($i=="dev"){print $(i+1);exit}}')
 [[ "$iface" =~ ^[a-zA-Z0-9_.:-]{1,64}$ ]]
 printf 'NET %s %s %s\n' "$iface" "$(cat "/sys/class/net/$iface/statistics/rx_bytes")" "$(cat "/sys/class/net/$iface/statistics/tx_bytes")"
+# Check the daemon before interpreting failed inspections as stopped containers.
+if ! timeout -k 1 4 docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+ echo CUCHI_ERROR_docker_unavailable
+ exit 1
+fi
 if [ "$(docker inspect -f '{{ index .Config.Labels "io.cuchi.server" }}' cuchi-awg 2>/dev/null)" = "$1" ] && [ "$(docker inspect -f '{{.State.Running}}' cuchi-awg)" = true ]; then
  epoch=$(docker inspect -f '{{.State.StartedAt}}' cuchi-awg)
  # These selectors never output private or preshared keys, unlike `show dump`.
@@ -29,6 +44,14 @@ for owner in io.cuchi.xray io.cuchi.xhttp; do
  fi
 done
 if [[ -n $xray_id ]]; then printf 'XRAY 1\n'; else printf 'XRAY 0\n'; fi
+if [[ -n $xray_id ]]; then
+ # Only numeric per-process-name RSS totals leave the host.
+ if rss=$(timeout -k 1 2 ps -C xray,caddy -o comm=,rss= 2>/dev/null | awk '
+    $1=="xray" {x+=$2} $1=="caddy" {c+=$2}
+    END {if(x>0)printf "%.0f %.0f",x*1024,c*1024}'); then
+  if [[ -n $rss ]]; then printf 'RSS %s\n' "$rss"; fi
+ fi
+fi
 if [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "io.cuchi.xhttp"}}' cuchi-site 2>/dev/null)" = "true $1" ]; then
  printf 'SITE 1\n'
 else printf 'SITE 0\n'; fi

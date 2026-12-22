@@ -256,15 +256,31 @@ func (w *Worker) observe(ctx context.Context, t store.Target) {
 	failure := ""
 	if err != nil {
 		sample = telemetry.Sample{At: time.Now().UTC()}
-		failure = "collection_failed"
-		if errors.Is(err, deployer.ErrHostKey) {
-			failure = "host_key_mismatch"
-		}
+		failure = monitorFailure(err, op.Err())
 	}
 	save, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
 	if w.DB.SaveObservation(save, t.ID, sample, failure) != nil {
 		slog.Warn("monitoring result could not be saved")
+	}
+}
+
+func monitorFailure(err, contextErr error) string {
+	switch {
+	case errors.Is(err, deployer.ErrHostKey):
+		return "host_key_mismatch"
+	case errors.Is(err, deployer.ErrSSHConnect):
+		return "ssh_connect_failed"
+	case errors.Is(err, deployer.ErrSSHHandshake):
+		return "ssh_handshake_failed"
+	case errors.Is(err, deployer.ErrDockerUnavailable):
+		return "docker_unavailable"
+	case errors.Is(err, deployer.ErrMemoryPressure):
+		return "memory_pressure"
+	case errors.Is(contextErr, context.DeadlineExceeded):
+		return "monitor_timeout"
+	default:
+		return "collection_failed"
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -95,6 +96,27 @@ func TestMonitorOutputLimit(t *testing.T) {
 	}
 }
 
+func TestMonitorPressureBeforeDocker(t *testing.T) {
+	part, _, ok := strings.Cut(monitorScript, "exec 9>")
+	if !ok {
+		t.Fatal("missing probe")
+	}
+	path := t.TempDir() + "/psi"
+	for _, tt := range []struct {
+		value   string
+		stalled bool
+	}{{"19.99", false}, {"20.01", true}, {"0.00", false}} {
+		if err := os.WriteFile(path, []byte("some avg10=98.00 avg60=90.20\nfull avg10="+tt.value+" avg60=22.00\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-c", strings.ReplaceAll(part, "/proc/pressure/memory", `"$1"`), "--", path)
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != tt.stalled || (strings.TrimSpace(string(out)) == "CUCHI_ERROR_memory_pressure") != tt.stalled {
+			t.Fatalf("PSI %s: %v %q", tt.value, err, out)
+		}
+	}
+}
+
 func TestMonitorXrayOptIn(t *testing.T) {
 	// Execute the probe with a fake Docker CLI, without host access or root.
 	_, tail, ok := strings.Cut(monitorScript, "\nxray_id=\n")
@@ -105,6 +127,7 @@ func TestMonitorXrayOptIn(t *testing.T) {
 exec 3>&2
 mode=$3
 timeout() { shift 3; "$@"; }
+ps(){ [[ $mode == legacy ]] && return 1; printf 'xray 64\nxray 2\ncaddy 32\nother 72\n'; }
 docker(){
  if [[ $1 == exec ]];then
   echo "$*" >&3
@@ -143,6 +166,9 @@ xray_id=
 			s, err := parseObservation(monitorHost+string(out), time.Now())
 			if err != nil || s.Xray == nil || *s.Xray != wantRunning || (s.XrayStats != nil) != (wantExec && mode != "failed") {
 				t.Fatal("incorrect host or device telemetry", err)
+			}
+			if wantExec && (s.XrayRSS != 66*1024 || s.CaddyRSS != 32*1024) || !wantExec && (s.XrayRSS != 0 || s.CaddyRSS != 0) {
+				t.Fatal("unexpected process memory", s.XrayRSS, s.CaddyRSS)
 			}
 		})
 	}

@@ -73,6 +73,8 @@ Device cards show the latest activity across servers separately for each protoco
 
 On each successful Xray deployment the worker replaces the mapping from opaque statistics labels to devices, including managed gateways. The statistics API listens only on loopback inside the container. The existing SSH monitor reads the counters without resetting them. The portal stores the baseline and last activity without adding destinations or traffic contents to the history. Missing statistics on older deployments do not fail the host check.
 
+The host monitor separates TCP connect errors, SSH handshake errors, changed host keys, timeouts, an unavailable Docker daemon and severe Linux memory pressure. At full memory PSI avg10 of 20 percent or higher it returns a specific failure before starting Docker commands. The administrator's host samples can include aggregate RSS for processes named xray and caddy. RSS can include shared pages. A polling gap resets debounce counts while preserving the original failure time for a confirmed, still-open incident.
+
 ## Periodic health and Web Push
 
 Migrations 007–009 add health state, maintenance, per-user inbox, encrypted VAPID/subscriptions, preferences and the durable push queue. The periodic synthetic probe serializes with deployments but changes only its unique temporary peer. Its result is generation-checked again in the database. Counters and deployment generations are not reset by the probe. Failed checks are debounced into durable incident transitions; management failures do not imply data-plane failure.

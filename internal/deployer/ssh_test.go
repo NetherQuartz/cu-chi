@@ -100,6 +100,36 @@ func TestSSHHandshakeCancellation(t *testing.T) {
 	}
 }
 
+// Simulate a host that authenticates but never answers the channel open.
+type stalledConn struct {
+	ssh.Conn
+	closed chan struct{}
+}
+
+func (c *stalledConn) OpenChannel(string, []byte) (ssh.Channel, <-chan *ssh.Request, error) {
+	select {
+	case <-c.closed:
+	case <-time.After(2 * time.Second):
+	}
+	return nil, nil, errors.New("closed")
+}
+
+func (c *stalledConn) Close() error {
+	close(c.closed)
+	return nil
+}
+
+func TestSSHSessionOpenCancellation(t *testing.T) {
+	c := &stalledConn{closed: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := checkXHTTPHost(ctx, &ssh.Client{Conn: c}, "root")
+	if err == nil || ctx.Err() != context.DeadlineExceeded || time.Since(start) > time.Second {
+		t.Fatalf("channel open did not respect context: %v", err)
+	}
+}
+
 func TestSSHPasswordAndHostPin(t *testing.T) {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(key)

@@ -48,6 +48,8 @@ type Payload struct {
 type SSH struct{}
 
 var ErrHostKey = errors.New("SSH host key fingerprint mismatch")
+var ErrSSHConnect = errors.New("SSH connection failed")
+var ErrSSHHandshake = errors.New("SSH authentication or handshake failed")
 
 func PinnedHostKey(want string) ssh.HostKeyCallback {
 	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -78,7 +80,7 @@ func dial(ctx context.Context, c Credentials) (*ssh.Client, error) {
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, errors.New("SSH connection failed")
+		return nil, ErrSSHConnect
 	}
 	raw.SetDeadline(time.Now().Add(15 * time.Second))
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
@@ -90,7 +92,7 @@ func dial(ctx context.Context, c Credentials) (*ssh.Client, error) {
 		if errors.Is(err, ErrHostKey) {
 			return nil, ErrHostKey
 		}
-		return nil, errors.New("SSH authentication or handshake failed")
+		return nil, ErrSSHHandshake
 	}
 	raw.SetDeadline(time.Time{})
 	return ssh.NewClient(conn, chans, reqs), nil
@@ -116,11 +118,18 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+var ErrDockerUnavailable = errors.New("docker_unavailable")
+var ErrMemoryPressure = errors.New("memory_pressure")
+
 func run(ctx context.Context, c *ssh.Client, user, script string, args []string, input []byte) (string, error) {
 	return runWithOutputLimit(ctx, c, user, script, args, input, 0)
 }
 
 func runWithOutputLimit(ctx context.Context, c *ssh.Client, user, script string, args []string, input []byte, limit int) (string, error) {
+	// Opening a session also waits for a reply from the SSH server.
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
 	session, err := c.NewSession()
 	if err != nil {
 		return "", errors.New("SSH session failed")
@@ -138,10 +147,17 @@ func runWithOutputLimit(ctx context.Context, c *ssh.Client, user, script string,
 	out := limitedOutput{limit: limit}
 	session.Stdout = &out
 	session.Stderr = io.Discard
-	stop := context.AfterFunc(ctx, func() { c.Close() })
-	defer stop()
 	err = session.Run(cmd)
 	if err != nil {
+		if strings.Contains(out.b.String(), "CUCHI_ERROR_memory_pressure") {
+			return "", ErrMemoryPressure
+		}
+		if strings.Contains(out.b.String(), "CUCHI_ERROR_docker_unavailable") {
+			return "", ErrDockerUnavailable
+		}
+		if strings.Contains(out.b.String(), "CUCHI_ERROR_xhttp_busy") {
+			return "", errors.New("xhttp_busy")
+		}
 		for _, code := range []string{"xhttp_rollback_failed", "xhttp_tls_failed", "xhttp_proxy_failed", "xhttp_port_busy", "xhttp_site_failed", "xhttp_runtime_failed", "guard_prerequisites", "guard_owner", "guard_busy", "guard_drift", "guard_conflict", "guard_port", "guard_rules", "guard_expired", "xray_probe_failed", "egress_rollback_failed", "warp_registration_failed", "warp_configuration_invalid", "warp_egress_failed", "root_required", "ubuntu_lts_required", "amd64_required", "tun_unavailable", "active_ufw", "foreign_container", "foreign_network", "stale_generation", "runtime_start_failed", "gateway_lan_ip_missing", "wireguard_module_missing", "gateway_dedicated_vm_required", "gateway_egress_failed", "gateway_dns_failed", "gateway_https_failed"} {
 			if strings.Contains(out.b.String(), "CUCHI_ERROR_"+code) {
 				return "", errors.New(code)

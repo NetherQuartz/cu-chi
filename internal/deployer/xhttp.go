@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NetherQuartz/cu-chi/internal/xray"
+	"golang.org/x/crypto/ssh"
 )
 
 // Caddy 2.11.9, official multi-architecture manifest.
@@ -26,6 +27,31 @@ var publicSite []byte
 
 //go:embed xhttp.sh
 var xhttpApply string
+
+// Let the installer start a stopped daemon or restore missing containers.
+// A wedged daemon can stall even read-only commands for the entire job.
+const xhttpPreflight = `set -eu
+if command -v docker >/dev/null && systemctl is-active --quiet docker; then
+    if ! timeout -k 1 4 docker info >/dev/null ||
+       ! timeout -k 1 4 docker ps --all --filter 'name=^/cuchi-' --quiet >/dev/null; then
+        echo CUCHI_ERROR_docker_unavailable
+        exit 1
+    fi
+fi
+echo CUCHI_XHTTP_READY`
+
+func checkXHTTPHost(ctx context.Context, client *ssh.Client, user string) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	out, err := run(ctx, client, user, xhttpPreflight, nil, nil)
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "CUCHI_XHTTP_READY") {
+		return errors.New("preflight response missing")
+	}
+	return nil
+}
 
 func domainMatches(addresses []netip.Addr, ip netip.Addr) bool {
 	if len(addresses) == 0 || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
@@ -94,6 +120,11 @@ func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision in
 		return "", err
 	}
 	defer client.Close()
+	if !initial {
+		if err := checkXHTTPHost(ctx, client, c.User); err != nil {
+			return "", err
+		}
+	}
 	out, err := run(ctx, client, c.User, xhttpApply, []string{id, strconv.FormatInt(revision, 10), xray.Image, siteImage, domain}, bundle)
 	if err != nil {
 		return "", err

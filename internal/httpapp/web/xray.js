@@ -1,5 +1,8 @@
 'use strict';
 const xrayErrors={
+ docker_unavailable:'SSH отвечает, но Docker недоступен. Проверьте нагрузку VPS и службу Docker.',
+ xhttp_busy:'Не удалось занять блокировку Xray. Возможно, на VPS ещё идёт предыдущее обновление.',
+ 'SSH operation timed out or cancelled':'Команда на VPS не завершилась вовремя или была отменена.',
  xhttp_dns_mismatch:'Проверьте DNS. Нужна одна запись A с IPv4 этого VPS, без проксирования и без AAAA.',
  xhttp_tls_failed:'Не удалось получить или проверить сертификат. Проверьте DNS и доступность TCP/443.',
  xhttp_port_busy:'На VPS занят TCP-порт 443. Освободите его перед установкой.',

@@ -263,6 +263,35 @@ func TestHostAlertsAndHistory(t *testing.T) {
 	count(admin, 0)
 }
 
+func TestConfirmedIncidentSurvivesLongWorkerPause(t *testing.T) {
+	a, admin, server, _, _ := vpnSetup(t)
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Minute)
+	save := func(minute int, failure string) {
+		t.Helper()
+		if err := a.db.SaveObservation(ctx, server, telemetry.Sample{At: start.Add(time.Duration(minute) * time.Minute)}, failure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(0, "monitor_timeout")
+	save(1, "monitor_timeout")
+	save(2, "monitor_timeout")
+	save(15, "docker_unavailable")
+	monitors, err := a.db.Monitors(ctx)
+	if err != nil || len(monitors) != 1 || !monitors[0].Incident || monitors[0].FailedSince == nil || !monitors[0].FailedSince.Equal(start) || monitors[0].Failures != 1 || monitors[0].Error != "docker_unavailable" {
+		t.Fatalf("incident after missed checks %+v: %v", monitors, err)
+	}
+	save(16, "")
+	save(25, "")
+	if notices, err := a.db.Inbox(ctx, admin.user); err != nil || len(notices) != 1 {
+		t.Fatal("two successes across a long pause must not close the incident", err)
+	}
+	save(26, "")
+	if notices, err := a.db.Inbox(ctx, admin.user); err != nil || len(notices) != 2 {
+		t.Fatal("expected one recovery", err)
+	}
+}
+
 func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
 	ctx := context.Background()
 	a := testApp(t)

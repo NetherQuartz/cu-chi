@@ -25,6 +25,8 @@ type Sample struct {
 	Cores       int        `json:"cores"`
 	MemoryTotal int64      `json:"memory_total"`
 	MemoryUsed  int64      `json:"memory_used"`
+	XrayRSS     int64      `json:"xray_rss,omitempty"`
+	CaddyRSS    int64      `json:"caddy_rss,omitempty"`
 	DiskTotal   int64      `json:"disk_total"`
 	DiskUsed    int64      `json:"disk_used"`
 	RX          int64      `json:"rx"`

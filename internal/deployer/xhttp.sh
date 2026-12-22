@@ -9,7 +9,7 @@ probe=cuchi-xray-probe
 network=cuchi-xhttp
 fail() { echo "CUCHI_ERROR_$1"; exit 1; }
 exec 9>/run/lock/cuchi-xray.lock
-flock -w 90 9
+flock -w 5 9 || fail xhttp_busy
 # shellcheck disable=SC1091
 . /etc/os-release
 [[ $ID == ubuntu && ( $VERSION_ID == 24.04 || $VERSION_ID == 26.04 ) ]] || fail ubuntu_lts_required

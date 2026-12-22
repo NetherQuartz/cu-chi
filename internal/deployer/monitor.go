@@ -155,6 +155,16 @@ func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) 
 				s.DiskTotal = a
 				s.DiskUsed = b
 			}
+		case "RSS":
+			if len(f) != 3 {
+				return s, bad
+			}
+			x, ex := num(f[1])
+			c, ec := num(f[2])
+			if ex != nil || ec != nil || x == 0 {
+				return s, bad
+			}
+			s.XrayRSS, s.CaddyRSS = x, c
 		case "CORES":
 			if len(f) != 2 {
 				return s, bad

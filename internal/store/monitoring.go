@@ -117,8 +117,15 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 	if !active {
 		incident = ""
 	}
-	if !eligible || active != wasActive || (active && v.At.Sub(last) > 5*time.Minute) {
+	if !eligible || active != wasActive {
 		failures, recoveries, since = 0, 0, nil
+	} else if active && v.At.Sub(last) > 5*time.Minute {
+		// A stalled worker can miss several polls. Restart the debounce, but
+		// keep the first failure time of a confirmed incident until recovery.
+		failures, recoveries = 0, 0
+		if incident == "" {
+			since = nil
+		}
 	}
 	if eligible && point.Issue != "" {
 		if since == nil {

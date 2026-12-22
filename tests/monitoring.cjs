@@ -24,7 +24,7 @@ async function run(browser,width,role,colorScheme){
   at:at(60-i),upload:i*24567,download:1258866+65510*Math.sin(i),samples:4,gaps:i===11?1:0,
   cores:4,memory_used:2**31,memory_total:2**32,disk_total:2**35,disk_used:2**34,
   interface:'eth0',rx:2**33,tx:2**30,receive_rate:i*32547,send_rate:120153+5691*Math.cos(i),cpu_percent:16+9*Math.sin(i/2),
-  tunnel:true,xray:true,site:true
+  tunnel:true,xray:true,site:true,xray_rss:134217728,caddy_rss:33554432
  }));
  const history=points.filter((_,i)=>i<20||i>29).map((p,i)=>i>=31&&i<38?{at:p.at,missing:true,issue:'collection_failed'}:p);
  let stamp=at(1);
@@ -89,6 +89,8 @@ async function run(browser,width,role,colorScheme){
   assert.equal(await sel('#traffic-device option[value=other-device]').count(),1);
   await sel('[data-view="servers"]').click();
   const x=sel('#servers [data-key="x"]');
+  await x.locator('.host-status').waitFor();
+  assert.match(await x.locator('.host-status').textContent(),/RAM · Xray 128 МиБ · Caddy 32 МиБ/);
   await x.locator('.host-history > summary').click();
   await x.locator('.host-history select').selectOption('hour');
   const area=x.locator('.plot-area').first();
