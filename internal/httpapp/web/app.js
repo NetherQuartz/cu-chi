@@ -33,7 +33,7 @@ async function start() {
   $$('[data-admin]').forEach(el => { el.hidden = !admin; if (el.tagName === 'OPTION') el.disabled = !admin; });
   $('#username').textContent = state.me.user.username; $('#role').textContent = admin ? 'Администратор' : 'Пользователь';
   $('#avatar').textContent = state.me.user.username.slice(0, 1).toUpperCase(); $('#dev-badge').hidden = !state.me.dev_auth;
-  $('#devices-mine').checked = true;
+  resetDeviceFilters();
   await changeView(new URLSearchParams(location.search).get('view')||'devices',{history:'replace'});
   if(state.view!=='devices')api('/api/devices').then(devices=>{state.devices=devices;$('#nav-count').textContent=visibleDevices().length;$('#nav-count').hidden=false;}).catch(()=>{$('#nav-count').hidden=true;});
   recordSessionActivity();
@@ -84,7 +84,7 @@ $('#add').addEventListener('click', () => state.view==='servers'?openServerForm(
 $('#empty-add-device').addEventListener('click', () => openDialog('device')); $('#empty-add-server').addEventListener('click', () => openServerForm());
 $('#logout').addEventListener('click', async () => { try { await api('/api/logout', { method: 'POST' }); state.me = null; location.reload(); } catch (error) { notify(error.message); } });
 $('#dev-login').addEventListener('click', async event => { event.currentTarget.disabled = true; try { await api('/auth/dev', { method: 'POST' }); await start(); } catch (error) { $('#login-error').textContent = error.message; } finally { $('#dev-login').disabled = false; } });
-bindForm('device', async form => { await api('/api/devices', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form))) }); $('#device-dialog').close(); form.reset(); $('#device-search').value=''; await loadDevices(); notify('Устройство добавлено'); });
+bindForm('device', async form => { await api('/api/devices', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form))) }); $('#device-dialog').close(); form.reset(); resetDeviceFilters(); await loadDevices(); notify('Устройство добавлено'); });
 let signatureServer;
 function signatureFields(){
  const form=$('#signature-form');

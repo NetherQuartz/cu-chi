@@ -331,7 +331,7 @@ Local verification passed with PostgreSQL 17, Go vet, the full race suite and Ch
 
 ## Personal device view and inbox (2026-11-27)
 
-The administrator Devices view opens with «Только мои» checked. The list, device and platform totals, and navigation badge follow the filter. A switch to all devices survives tab navigation and polling within the open page. A page reload starts with personal devices again. «Прочитать все» marks the signed-in user's entire visible inbox as read, including records older than the 100-item display window. History is retained and the unread badge counts the full inbox.
+The first personal device filter used a «Только мои» checkbox, superseded by the owner selector below. «Прочитать все» marks the signed-in user's entire visible inbox as read, including records older than the 100-item display window. History is retained and the unread badge counts the full inbox.
 
 Local PostgreSQL 17 integration and race tests, vet, browser session tests, and Chromium interaction at 390px and 1280px passed. No schema or VPN deployment changes are required.
 
@@ -374,3 +374,11 @@ Additional upgrade check used an isolated PostgreSQL schema initialized at 020 w
 - The owner requested a switch from AWG to the published XHTTP server. The first deployment succeeded, the LAN WireGuard identity stayed the same, and the original AWG profile is still available. Five scheduled health checks passed. Both forwarding directions carried traffic. Two external services confirmed the selected exit from a Mac behind Keenetic. An HTTPS transfer succeeded.
 - An administrator received a host alert for a previously published REALITY node. The server ID differed from the gateway target. At the owner's request the portal archived the older VPS entries, leaving the current AWG default and the published XHTTP server. Verified device identities, active subscriptions, default-server profile IDs and gateway bindings after archival. Old imported credentials on inaccessible hosts remain unverified.
 - Keep the selected XHTTP uplink in place. A live switch back or an outage drill would interrupt the household. Use the isolated network for regression tests.
+
+### Device owners, PWA launch and sign-in, 2026-12-22
+
+- The administrator device filter defaults to the current account. Other owners and «Все пользователи» are available alongside search. Polling and tab navigation preserve the selection. Reload, adding a personal device and opening enrollment from Xray preview return to personal devices.
+- Both previous install PNGs had gaps in their upper arches. The new files are compiled from `icon.svg` and use versioned URLs. The status-bar badge is unchanged. With the Playwright setup above, run `node tests/pwa-icons.cjs` to compare the install files to the vector, or add `--write` to rebuild them.
+- An overlapping login in a shared browser reproduced the old state failure locally. Each attempt now has its own callback cookie. Certain token exchange failures can start one fresh authorization. The NAS log showed no entries, so the cause of the reported intermittent error remains unconfirmed.
+- Local vet, race tests with PostgreSQL 17, session checks, PNG comparisons and both Chromium suites passed. Synthetic OIDC tests cover parallel attempts, an expired code, recovery with fresh PKCE, a second failure, cancellation, replay and rejected credentials.
+- Next, after successful CI, update the portal image and backup metadata together. Confirm the installed phone splash and sign-in through Synology. No database or gateway changes are needed.

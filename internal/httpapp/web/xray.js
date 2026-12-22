@@ -190,7 +190,7 @@ $('#xray-preview-qr').addEventListener('error',event=>{
 });
 $('#xray-preview-enroll').addEventListener('click',()=>{
  previewDialog.close();
- $('#devices-mine').checked=true;
+ resetDeviceFilters();
  changeView('devices');
 });
 $('#copy-xray-preview').addEventListener('click',async event=>{

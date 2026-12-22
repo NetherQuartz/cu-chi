@@ -22,7 +22,8 @@ async function run(browser,width,role,colorScheme){
   {id:'d',user_id:'me',name:'Телефон',platform:'android',owner:'Alice'},
   {id:'m',user_id:'me',name:'Рабочий ноутбук',platform:'macos',owner:'Alice'}
  ];
- if(role==='admin')devices.push({id:'g',user_id:'me',name:'Дом',platform:'gateway',owner:'Alice',managed_gateway:true},{id:'r',user_id:'other',name:'Планшет',platform:'ios',owner:'Bob'});
+ const tablet={id:'r',user_id:'other',name:'Планшет',platform:'ios',owner:'Bob'};
+ if(role==='admin')devices.push({id:'g',user_id:'me',name:'Дом',platform:'gateway',owner:'Alice',managed_gateway:true},tablet);
  const profiles=[
   {id:'p',device_id:'d',desired:true,state:'ready',server_id:'a',server_name:'Север',revision:2},
   {id:'q',device_id:'d',desired:false,state:'revoking',server_id:'z',server_name:'Старый',revision:1},
@@ -74,9 +75,29 @@ async function run(browser,width,role,colorScheme){
  await sel('[data-key="d"]').getByText('Перевыпустить').click();
  assert.match(await sel('#profile-title').textContent(),/AWG/);
  await page.keyboard.press('Escape');
+ const owner=sel('#device-owner');
  if(role==='admin'){
   assert.equal(await sel('[data-key="g"] .delete-device').count(),0);
-  await sel('#devices-mine').uncheck();
+  assert.equal(await owner.inputValue(),'me');
+  assert.equal(await sel('#nav-count').textContent(),'3');
+  assert.equal(await owner.locator('option').count(),3);
+  assert.match(await owner.locator('option[value="other"]').textContent(),/Bob/);
+  await owner.selectOption('other');
+  assert.equal(await sel('#devices > article').count(),1);
+  assert.equal(await sel('[data-key="r"]').isVisible(),true);
+  assert.equal(await sel('#nav-count').textContent(),'1');
+  await sel('#device-search').fill('Телефон');
+  assert.equal(await sel('#devices > article').count(),0);
+  await sel('#device-search').fill('');
+  await sel('[data-view="events"]').click();
+  await sel('[data-view="devices"]').click();
+  await page.evaluate(()=>loadDevices());
+  assert.equal(await owner.inputValue(),'other');
+  assert.equal(await sel('[data-key="r"]').isVisible(),true);
+  await owner.selectOption('');
+  await page.evaluate(()=>loadDevices());
+  assert.match(await owner.locator('option:checked').textContent(),/Все пользователи/);
+  assert.equal(await sel('#nav-count').textContent(),'4');
   await sel('#device-search').fill('Bob');
   assert.equal(await sel('#devices > article').count(),1);
   await sel('[data-key="r"] .delete-device').click();
@@ -121,9 +142,17 @@ async function run(browser,width,role,colorScheme){
   await sel('[data-view="devices"]').click();
   await sel('#device-search').fill('');
   await sel('[data-key="m"]').getByText('Перевыпустить').waitFor();
+  // Reload with no personal devices. The admin must still start in their own account.
+  devices.splice(0,devices.length,tablet);
+  await page.reload();
+  await sel('#device-empty').waitFor();
+  assert.equal(await owner.inputValue(),'me');
+  assert.equal(await sel('#nav-count').textContent(),'0');
+  await owner.selectOption('other');
+  assert.equal(await sel('[data-key="r"]').isVisible(),true);
  }else{
   assert.equal(await sel('[data-view="servers"]').isVisible(),false);
-  assert.equal(await sel('#devices-mine').isVisible(),false);
+  assert.equal(await owner.isVisible(),false);
   assert.deepEqual(mutations,[]);
  }
  assert.deepEqual(errors,[]);

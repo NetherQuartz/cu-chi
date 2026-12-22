@@ -2,7 +2,9 @@ package httpapp
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,33 @@ import (
 
 	"golang.org/x/oauth2"
 )
+
+func TestRetryableExchange(t *testing.T) {
+	response := func(status int, code string) error {
+		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status}, ErrorCode: code}
+	}
+	for _, tc := range []struct {
+		err   error
+		retry bool
+	}{
+		{response(400, "invalid_grant"), true},
+		{response(503, "temporarily_unavailable"), true},
+		{response(502, ""), true},
+		{context.DeadlineExceeded, true},
+		{io.ErrUnexpectedEOF, true},
+		{context.Canceled, false},
+		{response(401, "invalid_client"), false},
+		{response(403, "access_denied"), false},
+		{response(400, "invalid_request"), false},
+		{response(429, ""), false},
+		{errors.New("invalid response"), false},
+	} {
+		category, status := loginErrorCategory(tc.err)
+		if retryableExchange(category, status) != tc.retry {
+			t.Errorf("unexpected retry policy for %s (%d)", category, status)
+		}
+	}
+}
 
 func TestTokenAuthStyleUsesDiscovery(t *testing.T) {
 	for _, tc := range []struct {

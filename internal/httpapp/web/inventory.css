@@ -12,14 +12,14 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 .content{padding-top:36px}
 .page-heading{margin-bottom:24px;align-items:center}
 .page-heading h1{font-size:clamp(28px,3vw,34px);line-height:1.2}
-.list-tools,.inventory-head,.server-badges,.server-meta,.protocol-head,.protocol-target,.mine-option,#server-filters{
+.list-tools,.inventory-head,.server-badges,.server-meta,.protocol-head,.protocol-target,#server-filters{
  display:flex;align-items:center;gap:12px;flex-wrap:wrap
 }
 .list-tools{margin-bottom:18px}
 .list-search{flex:1 1 205px;max-width:460px;min-width:0;min-height:42px}
 .list-search::placeholder,.inventory .muted,.list-tools .muted,.inventory details{color:var(--ink-muted)}
-.mine-option{gap:8px;font-size:13px;font-weight:550;min-height:42px;cursor:pointer}
-.mine-option input{width:18px;height:18px;min-height:0;margin:0;accent-color:var(--green)}
+#device-owner{flex:0 1 220px;cursor:pointer}
+#devices-view .list-search{height:44px}
 #device-summary{margin-left:auto;font-variant-numeric:tabular-nums}
 #server-filters{gap:4px}
 #server-filters button{
@@ -109,6 +109,8 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
  .inventory>article{padding:16px 14px}
  .list-search{font-size:16px;max-width:none;flex-basis:100%;padding-block:10px}
  .list-tools{gap:4px 10px;margin-bottom:12px}
+ #devices-view .list-tools{row-gap:8px}
+ #device-owner{flex:1 1 175px;font-size:16px}
  #server-filters button{font-size:12px;padding:6px 9px}
  .ssh-library{margin-bottom:10px}
  .sidebar nav{scrollbar-width:thin}

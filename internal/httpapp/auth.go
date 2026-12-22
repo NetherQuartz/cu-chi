@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 type loginFlow struct {
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
+	Retried  bool   `json:"retried,omitempty"`
 }
 
 func (a *App) cookie(w http.ResponseWriter, name, value string, maxAge int) {
@@ -28,14 +30,26 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	a.beginLogin(w, r, false)
+}
+
+// Each tab can finish its own attempt. Only the callback needs these cookies.
+func loginCookie(state string) *http.Cookie {
+	return &http.Cookie{
+		Name: "cuchi_login_" + cryptobox.Hash(state)[:24], Value: state,
+		Path: "/auth/callback", MaxAge: 300, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+	}
+}
+
+func (a *App) beginLogin(w http.ResponseWriter, r *http.Request, retried bool) {
 	state := cryptobox.Token()
-	flow := loginFlow{Nonce: cryptobox.Token(), Verifier: oauth2.GenerateVerifier()}
+	flow := loginFlow{Nonce: cryptobox.Token(), Verifier: oauth2.GenerateVerifier(), Retried: retried}
 	payload, _ := json.Marshal(flow)
 	if err := a.db.SaveLogin(r.Context(), cryptobox.Hash(state), a.box.Seal(payload, "login:"+state)); err != nil {
 		a.loginFailure(w, 503, "storage", "Сервис входа временно недоступен. Попробуйте ещё раз позже.", nil)
 		return
 	}
-	a.cookie(w, "cuchi_login", state, 300)
+	http.SetCookie(w, loginCookie(state))
 	http.Redirect(w, r, a.oauth.AuthCodeURL(state, oidc.Nonce(flow.Nonce), oauth2.S256ChallengeOption(flow.Verifier)), http.StatusFound)
 }
 func (a *App) callback(w http.ResponseWriter, r *http.Request) {
@@ -43,16 +57,22 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c, err := r.Cookie("cuchi_login")
 	state := r.URL.Query().Get("state")
+	binding := loginCookie(state)
+	c, err := r.Cookie(binding.Name)
 	if err != nil || len(state) != 43 || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
 		a.loginFailure(w, 400, "state", "Запрос входа не совпадает с этой вкладкой или cookie входа уже отсутствует.", nil)
 		return
 	}
-	a.cookie(w, "cuchi_login", "", -1)
+	binding.Value, binding.MaxAge = "", -1
+	http.SetCookie(w, binding)
 	encrypted, err := a.db.ConsumeLogin(r.Context(), cryptobox.Hash(state))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		a.loginFailure(w, 400, "flow_consumed", "Запрос входа истёк или уже использован. Такое бывает при повторном открытии ссылки возврата.", nil)
+		return
+	}
+	if err != nil {
+		a.loginFailure(w, 503, "storage", "Сервис входа временно недоступен. Попробуйте ещё раз позже.", nil)
 		return
 	}
 	payload, err := a.box.Open(encrypted, "login:"+state)
@@ -72,6 +92,14 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 	ctx := oidc.ClientContext(r.Context(), a.client)
 	token, err := a.oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
 	if err != nil {
+		// The provider may already have consumed the code. Start a new authorization
+		// once, with the retry limit stored in the encrypted, single-use flow.
+		category, upstream := loginErrorCategory(err)
+		if !flow.Retried && ctx.Err() == nil && retryableExchange(category, upstream) {
+			slog.Info("OIDC restarting authorization", "category", category, "upstream_status", upstream)
+			a.beginLogin(w, r, true)
+			return
+		}
 		a.loginFailure(w, 502, "token_exchange", "Не удалось обменять код входа у Synology. Код мог истечь или уже использоваться; возможен также временный сбой соединения.", err)
 		return
 	}

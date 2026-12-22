@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -235,10 +236,6 @@ func TestOIDCLoginVerification(t *testing.T) {
 	var exchanges int
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		exchanges++
-		if mode == "exchange failure" {
-			jsonResponse(w, 400, map[string]string{"error": "invalid_grant", "error_description": "PRIVATE-provider-detail"})
-			return
-		}
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
@@ -247,6 +244,14 @@ func TestOIDCLoginVerification(t *testing.T) {
 		if oauth2.S256ChallengeFromVerifier(r.Form.Get("code_verifier")) != challenge {
 			t.Error("PKCE verifier mismatch")
 			w.WriteHeader(400)
+			return
+		}
+		switch mode {
+		case "exchange failure":
+			jsonResponse(w, 401, map[string]string{"error": "invalid_client", "error_description": "PRIVATE-provider-detail"})
+			return
+		case "expired code":
+			jsonResponse(w, 400, map[string]string{"error": "invalid_grant", "error_description": "PRIVATE-provider-detail"})
 			return
 		}
 		claims := map[string]any{"iss": issuer, "sub": "alice", "aud": "cuchi-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "username": "Alice", "groups": []string{"vpn-users"}}
@@ -345,6 +350,66 @@ func TestOIDCLoginVerification(t *testing.T) {
 			requireStatus(t, replay, 400)
 		})
 	}
+	t.Run("parallel logins and bounded recovery", func(t *testing.T) {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		visit := func(path string, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			r := httptest.NewRequest("GET", a.cfg.PublicURL+path, nil)
+			for _, cookie := range jar.Cookies(r.URL) {
+				r.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			a.Handler().ServeHTTP(w, r)
+			requireStatus(t, w, status)
+			jar.SetCookies(r.URL, w.Result().Cookies())
+			return w
+		}
+		authorization := func(w *httptest.ResponseRecorder) url.Values {
+			t.Helper()
+			u, err := url.Parse(w.Header().Get("Location"))
+			if err != nil || u.Scheme+"://"+u.Host+u.Path != a.oauth.Endpoint.AuthURL {
+				t.Fatal("expected a fresh provider authorization")
+			}
+			return u.Query()
+		}
+		finish := func(flow url.Values, code string, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			nonce, challenge = flow.Get("nonce"), flow.Get("code_challenge")
+			return visit("/auth/callback?state="+flow.Get("state")+"&code="+code, status)
+		}
+		exchanges = 0
+		first := authorization(visit("/auth/login", 302))
+		second := authorization(visit("/auth/login", 302))
+		mode = "expired code"
+		retry := authorization(finish(first, "first", 302))
+		for _, field := range []string{"state", "nonce", "code_challenge"} {
+			if retry.Get(field) == "" || retry.Get(field) == first.Get(field) {
+				t.Fatal("retry reused " + field)
+			}
+		}
+		finish(first, "first", 400)
+		if exchanges != 1 {
+			t.Fatal("replayed the first code")
+		}
+		mode = "ok"
+		finish(second, "second", 303)
+		finish(retry, "fresh", 303)
+		mode = "expired code"
+		last := authorization(visit("/auth/login", 302))
+		again := authorization(finish(last, "expired", 302))
+		stopped := finish(again, "expired-again", 502)
+		if exchanges != 5 || stopped.Header().Get("Location") != "" || !strings.Contains(stopped.Body.String(), "Повторить вход") || strings.Contains(stopped.Body.String(), "PRIVATE-provider-detail") {
+			t.Fatal("expected one retry and a safe manual recovery page")
+		}
+		cancelled := authorization(visit("/auth/login", 302))
+		visit("/auth/callback?state="+cancelled.Get("state")+"&error=access_denied", 400)
+		if exchanges != 5 {
+			t.Fatal("exchanged a cancelled login")
+		}
+	})
 	requireStatus(t, request(a, "POST", "/auth/dev", identity{}, ""), 404)
 }
 func Example_roleFor() {

@@ -24,7 +24,9 @@ The current UI is HTML/CSS/JavaScript embedded in the binary. Active sections us
 - Unsafe authenticated requests require the exact configured Origin and a session CSRF token.
 - Development authentication requires explicit opt-in, an IP loopback listener and an identical loopback HTTP origin. It is never enabled by production Compose.
 
-Browser login errors use an HTML recovery page and a reference for safe log correlation. Provider error descriptions, token bodies and callback URLs are never logged. Client authentication uses the advertised discovery method without automatic code-redeeming retries.
+Each OIDC attempt has a five-minute Secure, HttpOnly, SameSite=Lax cookie scoped to the callback. Its name identifies the attempt, and the callback compares the full state value before consuming the database row. Starting or finishing another attempt in the same browser leaves this one intact.
+
+The client uses the advertised authentication method. Each [authorization code](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2) is exchanged once. On a transient token endpoint failure or an invalid grant the portal may start one new authorization with fresh state, nonce and PKCE. The encrypted, single-use flow records whether it is a retry. Cancellation, invalid state, token verification errors and account denials do not trigger recovery. Final failures show an HTML recovery page with a log reference. Logs exclude provider descriptions, token bodies and callback URLs.
 
 Actual Synology discovery and the administrator browser login have been validated on the owner's NAS. The groups claim was accepted and mapped to the administrator role. The owner also confirmed ordinary-user login after adding that account to the configured user group. Deployment credentials stay in private NAS configuration and are never stored in Git.
 
@@ -120,6 +122,8 @@ Migration 020 adds a transport and domain to each Xray node. Existing rows defau
 New XHTTP nodes are hidden until an administrator explicitly publishes a verified revision. The private preview endpoint checks current admin status, the device owner's ID, active Xray grant and the server's applied revision in a single database query. Publication controls distribution. Hiding alone does not revoke previous grants. See [Xray operations](xray.md).
 
 ## Protocol-specific inventory and gateway
+
+The administrator device filter lists the signed-in user and distinct device owners from the existing authorized inventory. Selection uses user IDs. The page starts with personal devices even for an administrator with no devices. A blank selection shows everyone. Device creation always belongs to the signed-in user and returns to their devices.
 
 New servers offer a deployment choice. The portal shows only the controls for a configured protocol, with both sets preserved on legacy mixed deployments. The AWG default and Xray publication remain independent. Managed gateway devices link to the gateway page. A manually created gateway device retains its AWG controls.
 

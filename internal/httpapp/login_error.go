@@ -3,6 +3,7 @@ package httpapp
 import (
 	"errors"
 	"html/template"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -44,7 +45,21 @@ func loginErrorCategory(err error) (string, int) {
 	if errors.As(err, &network) && network.Timeout() {
 		return "timeout", 0
 	}
+	var op *net.OpError
+	if errors.As(err, &op) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "connection", 0
+	}
 	return "transport_or_validation", 0
+}
+
+func retryableExchange(category string, status int) bool {
+	switch category {
+	case "invalid_grant", "server_error", "temporarily_unavailable", "timeout", "connection":
+		return true
+	case "token_response":
+		return status >= 500 && status < 600
+	}
+	return false
 }
 
 // Discovery selects one supported client authentication method. Automatic probing

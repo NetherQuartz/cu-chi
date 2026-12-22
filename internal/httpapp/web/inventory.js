@@ -60,21 +60,40 @@ async function loadDevices(){
  const result=await Promise.all(['/api/devices','/api/profiles','/api/vpn','/api/services','/api/health','/api/xray'].map(path=>api(path)));
  if(request!==deviceLoad||!state.me)return;
  [state.devices,state.profiles,state.vpn,state.services,state.health,state.xray]=result;
+ if(adminView())fillDeviceOwners(state.devices);
  renderDevices();
 }
-function visibleDevices(){
- return adminView()&&$('#devices-mine').checked?state.devices.filter(d=>d.user_id===state.me.user.id):state.devices;
+function resetDeviceFilters(){
+ $('#device-search').value='';
+ if(adminView())fillDeviceOwners(state.devices,state.me.user.id);
 }
-$('#devices-mine').addEventListener('change',renderDevices);
+function fillDeviceOwners(devices,selected=$('#device-owner').value){
+ const select=$('#device-owner'),me=state.me.user;
+ const owners=new Map(devices.map(d=>[d.user_id,d.owner]));
+ owners.delete(me.id);
+ const others=[...owners].sort((a,b)=>a[1].localeCompare(b[1],'ru'));
+ const items=[[me.id,me.username+' (вы)'],['','Все пользователи'],...others];
+ // Leave the native picker open when polling returns the same owners.
+ if(select.length!==items.length||items.some(([id,name],i)=>select[i].value!==id||select[i].text!==name)){
+  select.replaceChildren(...items.map(([id,name])=>new Option(name,id)));
+ }
+ const value=selected===''||owners.has(selected)?selected:me.id;
+ if(select.value!==value)select.value=value;
+ select.disabled=false;
+}
+function visibleDevices(){
+ const owner=adminView()&&$('#device-owner').value;
+ return owner?state.devices.filter(d=>d.user_id===owner):state.devices;
+}
+$('#device-owner').addEventListener('change',renderDevices);
 $('#device-search').addEventListener('input',renderDevices);
 let deviceSnapshot;
 function renderDevices(){
  if(!state.xray||!state.me)return;
  const query=$('#device-search').value,devices=visibleDevices();
  const visible=devices.filter(d=>matches(query,d.name,d.owner,platforms[d.platform]));
- const snapshot=JSON.stringify([visible,state.profiles,state.xray,state.services,state.vpn,state.health,$('#devices-mine').checked,query,devices.length,Math.floor(Date.now()/60000)]);
+ const snapshot=JSON.stringify([visible,state.profiles,state.xray,state.services,state.vpn,state.health,$('#device-owner').value,query,devices.length,Math.floor(Date.now()/60000)]);
  if(snapshot===deviceSnapshot)return;
- $('#devices-mine').disabled=false;
  $('#device-empty').hidden=visible.length>0;
  $('#device-empty h2').textContent=devices.length?'Ничего не найдено':'Пока нет устройств';
  $('#empty-add-device').hidden=devices.length>0;
@@ -90,7 +109,7 @@ function deviceCard(device){
  icon.setAttribute('aria-hidden','true');
  icon.append(node('span',`os-logo os-${Object.hasOwn(platforms,device.platform)?device.platform:'gateway'}`));
  const name=node('div','identity');
- const detail=[platforms[device.platform],adminView()&&!$('#devices-mine').checked?device.owner:''].filter(Boolean).join(' · ');
+ const detail=[platforms[device.platform],adminView()&&!$('#device-owner').value?device.owner:''].filter(Boolean).join(' · ');
  name.append(node('h3','',device.name),node('p','muted small',detail));
  head.append(icon,name,iconAction(`Статистика · ${device.name}`,'M4 20V4m0 16h16M8 16v-5m5 5V6m5 10V9',()=>openDeviceTraffic(device.id)));
  card.append(head);
