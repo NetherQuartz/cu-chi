@@ -1,6 +1,6 @@
 # Session handoff
 
-Last updated 2026-12-22. This file intentionally contains no private infrastructure details or credentials.
+Last updated 2026-12-23. This file intentionally contains no private infrastructure details or credentials.
 
 ## Owner decisions
 
@@ -435,3 +435,9 @@ Additional upgrade check used an isolated PostgreSQL schema initialized at 020 w
 - [CI](https://github.com/NetherQuartz/cu-chi/actions/runs/51180378762) passed. Smoke-tested both architectures of `73ff352`, then deployed that SHA on DSM. Verified the Compose digest after changing only the app tag and backup metadata. All live UI assets checked against the release. A separate local worker simulation cycled WARP → direct → WARP with one registration.
 - Activated WARP on the existing published XHTTP node. The same owner subscription and link that previously showed a direct VPS exit now confirmed WARP at two Cloudflare trace endpoints. An independent IP echo service returned a different address from the VPS. Rechecked AWG through the actual gateway uplink with a source-bound DNS lookup, HTTPS, trace and independent IP echo. Both exits were confirmed, both were healthy and no profile reissue was required. Verified the backup bundle after the final activation. Keep SHA `73ff352` or later while XHTTP uses WARP.
 - Keep the current ingress, memory limits and gateway unchanged while observing. A successful WARP trace concerns egress only. On any recurrence compare timestamps, direct HTTPS and SSH, an independent route and current provider graphs before attributing a cause. Do not infer inbound filtering from an egress failure or a missing measurement.
+
+## 2026-12-23 — periodic WARP verification
+
+- Migration 027 adds an independent XHTTP probe for active WARP nodes and records the expected exit of the existing AWG peer probe. The live exit must pass a Cloudflare trace and HTTPS via the tunnel. See [check intervals and alerts](health-notifications.md#verifying-warp).
+- Administrator cards show per-protocol probe times, missing measurements and recovery in progress. Existing push preferences apply. Three failures open one incident. Two successes close it. XHTTP uses an isolated technical identity. Never disrupt a production route to simulate failure.
+- Local vet, race tests with PostgreSQL 17, Chrome checks across mobile and desktop, and the isolated XHTTP Docker suite passed. Tests cover positive, missing and explicit direct trace responses, domain failure, role and subscription changes, maintenance and stale samples. Verify current live results on both cards after the upgrade.

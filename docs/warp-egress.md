@@ -38,6 +38,8 @@ The unprivileged Xray backend uses its built-in WireGuard outbound. The encrypte
 
 Before committing each WARP release, the temporary client connects to the real TLS site and must receive a WARP confirmation from Cloudflare plus a successful HTTPS response for a public domain. The test uses the same server exit as subscribers. Failure restores the previous container. A confirmed failed first activation can leave service on the previous direct exit, with an error visible until the next explicit selection. An ambiguous timeout or failed rollback must be investigated. After successful activation, loss of WARP stops forwarding. Returning to direct requires an explicit choice.
 
+After deployment, the portal [checks both WARP exits](health-notifications.md#verifying-warp) approximately every five minutes. XHTTP uses the pinned local image, a temporary client limited to 128 MiB, and the host's Python 3, curl, nsenter and ss. The worker installs no software during monitoring. The probe returns only a status code to the NAS.
+
 The public address observed by a destination can change with Cloudflare routing. The VPS address remains visible to clients, their access providers and Cloudflare. The public domain continues to resolve to that VPS. WARP cannot repair a blocked inbound connection.
 
 Migration 026 is additive. Disable XHTTP WARP explicitly and verify completion **before** rolling back to an older portal lacking this feature. Otherwise an old worker could render direct egress during a subscription change.

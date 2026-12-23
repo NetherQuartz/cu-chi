@@ -221,6 +221,11 @@ func (s *Store) XPublish(ctx context.Context, id string, published bool) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if !published {
+		if _, err = tx.Exec(ctx, `DELETE FROM xray_warp_health WHERE server_id=$1 AND NOT EXISTS(SELECT 1 FROM gateways WHERE applied_xray_id=$1)`, id); err != nil {
+			return err
+		}
+	}
 	if err = announceXrayAvailability(ctx, tx, id); err != nil {
 		return err
 	}
@@ -419,6 +424,11 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 		}
 		if tag.RowsAffected() == 0 {
 			return nil
+		}
+		if w.EgressMode != "warp" {
+			if _, err = tx.Exec(ctx, `DELETE FROM xray_warp_health WHERE server_id=$1`, w.ID); err != nil {
+				return err
+			}
 		}
 		e = replaceXrayCounters(ctx, tx, w)
 		if e == nil {

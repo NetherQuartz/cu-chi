@@ -118,7 +118,31 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 	if len(details) > 0 {
 		detail = details[0]
 	}
+	awgWarp := (kind == "outage" || kind == "recovery") && detail.Operation == "warp_awg"
 	switch kind {
+	case "warp_offline":
+		title = "Xray · Сбой проверки WARP"
+		switch detail.Operation {
+		case "warp_xhttp_off":
+			body = "По ответу Cloudflare тестовый запрос XHTTP прошёл без WARP."
+		case "warp_xhttp_check":
+			body = "Не удалось выполнить проверку выхода XHTTP. Откройте карточку сервера."
+		default:
+			body = "Тестовый запрос XHTTP не подтвердил выход через WARP. Подробности в панели."
+		}
+	case "warp_recovered":
+		title = "Xray · Выход через WARP подтверждён"
+		body = "Проверка XHTTP снова проходит успешно."
+	case "outage":
+		if awgWarp {
+			title = "AmneziaWG · Сбой проверки WARP"
+			body = "Не удалось подтвердить работу туннеля и выхода через WARP. Подробности в панели."
+		}
+	case "recovery":
+		if awgWarp {
+			title = "AmneziaWG · Выход через WARP подтверждён"
+			body = "Проверка туннеля снова проходит успешно."
+		}
 	case "host_offline":
 		title = "Сбой проверки VPS"
 		switch detail.Operation {
@@ -161,7 +185,8 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 			body += " Запросили: " + actor + "."
 		}
 	}
-	if kind == "job_failed" || kind == "management" || kind == "host_offline" || kind == "host_recovered" {
+	if kind == "job_failed" || kind == "management" || kind == "host_offline" || kind == "host_recovered" ||
+		kind == "warp_offline" || kind == "warp_recovered" || awgWarp {
 		if server := pushLabel(detail.ServerName, 60); server != "" {
 			title += " · " + server
 		}

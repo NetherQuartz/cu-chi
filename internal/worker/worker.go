@@ -83,6 +83,7 @@ func (w *Worker) lead(ctx context.Context) {
 			}
 			w.observeNext(ctx)
 			w.probeNext(ctx)
+			w.probeXHTTPWarpNext(ctx)
 			select {
 			case <-ctx.Done():
 				return

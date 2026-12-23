@@ -2,32 +2,40 @@ package store
 
 import (
 	"context"
-	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"time"
+
+	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 )
 
 type Health struct {
-	ServerID         string     `json:"server_id"`
-	At               *time.Time `json:"checked_at"`
-	Result           string     `json:"result"`
-	Failures         int        `json:"failures"`
-	Successes        int        `json:"successes"`
-	Incident         string     `json:"incident_id,omitempty"`
-	Kind             string     `json:"incident_kind,omitempty"`
-	OpenedAt         *time.Time `json:"opened_at"`
-	MaintenanceUntil *time.Time `json:"maintenance_until"`
+	Warp             *WarpHealth `json:"warp,omitempty"`
+	ServerID         string      `json:"server_id"`
+	At               *time.Time  `json:"checked_at"`
+	Result           string      `json:"result"`
+	Failures         int         `json:"failures"`
+	Successes        int         `json:"successes"`
+	Incident         string      `json:"incident_id,omitempty"`
+	Kind             string      `json:"incident_kind,omitempty"`
+	OpenedAt         *time.Time  `json:"opened_at"`
+	MaintenanceUntil *time.Time  `json:"maintenance_until"`
 }
 
 func (s *Store) NextProbe(ctx context.Context) (string, error) {
 	var id string
 	err := s.Pool.QueryRow(ctx, `SELECT s.id::text FROM servers s LEFT JOIN health_state h ON h.server_id=s.id WHERE s.deleted_at IS NULL AND `+monitorActive+` AND s.applied_generation>0 AND s.desired_generation=s.applied_generation
- AND NOT EXISTS(SELECT 1 FROM monitor_state m WHERE m.server_id=s.id AND m.attempted_at>now()-interval '5 minutes'
-  AND m.attempted_at IS DISTINCT FROM m.succeeded_at)
- AND (s.maintenance_until IS NULL OR s.maintenance_until<now()) AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes') AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.status IN ('queued','running')) ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
+ AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
+ AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes'
+      OR h.warp_checked IS DISTINCT FROM (s.applied_egress_mode='warp')) ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
 	return id, err
 }
 func (s *Store) Health(ctx context.Context, u User) ([]Health, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,h.attempted_at,COALESCE(h.result,''),COALESCE(h.failures,0),COALESCE(h.successes,0),COALESCE(h.incident_id::text,''),COALESCE(h.incident_kind,''),h.opened_at,s.maintenance_until FROM servers s LEFT JOIN health_state h ON h.server_id=s.id WHERE s.deleted_at IS NULL AND ($2 OR EXISTS(SELECT 1 FROM profiles p JOIN devices d ON d.id=p.device_id WHERE p.server_id=s.id AND d.user_id=$1 AND p.state<>'revoked') OR s.id=(SELECT default_server_id FROM vpn_preferences))`, u.ID, u.Role == "admin")
+	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,h.attempted_at,COALESCE(h.result,''),COALESCE(h.failures,0),COALESCE(h.successes,0),COALESCE(h.incident_id::text,''),COALESCE(h.incident_kind,''),h.opened_at,s.maintenance_until,
+ CASE WHEN $2 AND `+xrayWarpActive+` THEN 'xhttp'
+      WHEN $2 AND s.applied_generation>0 AND s.applied_egress_mode='warp' AND `+monitorActive+` THEN 'awg' ELSE '' END,
+ COALESCE(h.warp_checked,false),wh.attempted_at,COALESCE(wh.result,''),COALESCE(wh.failures,0),COALESCE(wh.successes,0),COALESCE(wh.incident_id::text,'')
+ FROM servers s LEFT JOIN health_state h ON h.server_id=s.id
+ LEFT JOIN xray_nodes x ON x.server_id=s.id LEFT JOIN xray_warp_health wh ON wh.server_id=x.server_id AND wh.revision=x.applied
+ WHERE s.deleted_at IS NULL AND ($2 OR EXISTS(SELECT 1 FROM profiles p JOIN devices d ON d.id=p.device_id WHERE p.server_id=s.id AND d.user_id=$1 AND p.state<>'revoked') OR s.id=(SELECT default_server_id FROM vpn_preferences))`, u.ID, u.Role == "admin")
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +43,20 @@ func (s *Store) Health(ctx context.Context, u User) ([]Health, error) {
 	out := []Health{}
 	for rows.Next() {
 		var h Health
-		if err = rows.Scan(&h.ServerID, &h.At, &h.Result, &h.Failures, &h.Successes, &h.Incident, &h.Kind, &h.OpenedAt, &h.MaintenanceUntil); err != nil {
+		var warp WarpHealth
+		var warpChecked bool
+		if err = rows.Scan(&h.ServerID, &h.At, &h.Result, &h.Failures, &h.Successes, &h.Incident, &h.Kind, &h.OpenedAt, &h.MaintenanceUntil,
+			&warp.Protocol, &warpChecked, &warp.At, &warp.Result, &warp.Failures, &warp.Successes, &warp.Incident); err != nil {
 			return nil, err
+		}
+		switch warp.Protocol {
+		case "xhttp":
+			h.Warp = &warp
+		case "awg":
+			h.Warp = &WarpHealth{Protocol: "awg"}
+			if warpChecked {
+				h.Warp.At, h.Warp.Result, h.Warp.Failures, h.Warp.Successes, h.Warp.Incident = h.At, h.Result, h.Failures, h.Successes, h.Incident
+			}
 		}
 		if u.Role != "admin" {
 			if h.Result != "ok" && h.Result != "data" {
@@ -52,6 +72,22 @@ func (s *Store) Health(ctx context.Context, u User) ([]Health, error) {
 	}
 	return out, rows.Err()
 }
+
+// Gaps and skipped checks break the streak without closing an incident.
+func probeCounts(gap time.Duration, previous, current string, failures, successes int) (int, int) {
+	if gap > 15*time.Minute || previous != current {
+		failures, successes = 0, 0
+	}
+	switch current {
+	case "ok":
+		return 0, min(1000, successes+1)
+	case "skipped":
+		return 0, 0
+	default:
+		return min(1000, failures+1), 0
+	}
+}
+
 func (s *Store) SaveProbe(ctx context.Context, id string, generation int64, at time.Time, result string) error {
 	at = at.UTC().Truncate(time.Microsecond)
 	tx, err := s.Pool.Begin(ctx)
@@ -59,9 +95,9 @@ func (s *Store) SaveProbe(ctx context.Context, id string, generation int64, at t
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var eligible bool
+	var eligible, expectWarp, checkedWarp bool
 	// Serialize against registration, maintenance and generation changes.
-	if err = tx.QueryRow(ctx, `SELECT deleted_at IS NULL AND `+monitorActive+` AND desired_generation=$2 AND applied_generation=$2 AND (maintenance_until IS NULL OR maintenance_until<$3) FROM servers s WHERE id=$1 FOR UPDATE`, id, generation, at).Scan(&eligible); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT deleted_at IS NULL AND `+monitorActive+` AND desired_generation=$2 AND applied_generation=$2 AND (maintenance_until IS NULL OR maintenance_until<$3),s.applied_egress_mode='warp' FROM servers s WHERE id=$1 FOR UPDATE`, id, generation, at).Scan(&eligible, &expectWarp); err != nil {
 		return err
 	}
 	var busy bool
@@ -77,32 +113,19 @@ func (s *Store) SaveProbe(ctx context.Context, id string, generation int64, at t
 	var last time.Time
 	var old, incident, kind string
 	var failures, successes int
-	if err = tx.QueryRow(ctx, `SELECT attempted_at,result,failures,successes,COALESCE(incident_id::text,''),incident_kind FROM health_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&last, &old, &failures, &successes, &incident, &kind); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT attempted_at,result,failures,successes,COALESCE(incident_id::text,''),incident_kind,warp_checked FROM health_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&last, &old, &failures, &successes, &incident, &kind, &checkedWarp); err != nil {
 		return err
 	}
 	if !at.After(last) {
 		return nil
 	}
-	// An observation gap breaks consecutiveness; it cannot silently close an incident.
-	if at.Sub(last) > 15*time.Minute {
-		failures = 0
-		successes = 0
+	if checkedWarp != expectWarp {
+		failures, successes = 0, 0
 	}
-	if result == "ok" {
-		successes++
-		failures = 0
-	} else if result == "skipped" {
-		successes = 0
-		failures = 0
-	} else {
-		successes = 0
-		if old != result {
-			failures = 0
-		}
-		failures++
-	}
+	failures, successes = probeCounts(at.Sub(last), old, result, failures, successes)
 	if incident != "" && successes >= 2 {
-		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id) SELECT n.user_id,$2,'recovery','info',$1,$3 FROM notifications n JOIN users u ON u.id=n.user_id WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role<>'denied' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident)
+		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
+ SELECT n.user_id,$2,'recovery','info',$1,$3,CASE WHEN $4 AND n.operation='warp_awg' AND u.role='admin' THEN 'warp_awg' ELSE '' END FROM notifications n JOIN users u ON u.id=n.user_id WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role<>'denied' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident, expectWarp)
 		if err != nil {
 			return err
 		}
@@ -126,7 +149,8 @@ func (s *Store) SaveProbe(ctx context.Context, id string, generation int64, at t
 			nKind = "outage"
 			severity = "critical"
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id) SELECT u.id,$2,$3,$4,$1,$5 FROM users u WHERE u.role='admin' OR (u.role='user' AND $3='outage' AND EXISTS(SELECT 1 FROM profiles p JOIN devices d ON d.id=p.device_id WHERE p.server_id=$1 AND p.desired AND d.user_id=u.id)) ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident)
+		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
+ SELECT u.id,$2,$3,$4,$1,$5,CASE WHEN $6 AND $3='outage' AND u.role='admin' THEN 'warp_awg' ELSE '' END FROM users u WHERE u.role='admin' OR (u.role='user' AND $3='outage' AND EXISTS(SELECT 1 FROM profiles p JOIN devices d ON d.id=p.device_id WHERE p.server_id=$1 AND p.desired AND d.user_id=u.id)) ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident, expectWarp)
 		if err != nil {
 			return err
 		}
@@ -134,7 +158,7 @@ func (s *Store) SaveProbe(ctx context.Context, id string, generation int64, at t
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE health_state SET attempted_at=$2,result=$3,failures=LEAST($4,1000),successes=LEAST($5,1000),incident_id=NULLIF($6,'')::uuid,incident_kind=$7,opened_at=CASE WHEN $6='' THEN NULL ELSE opened_at END WHERE server_id=$1`, id, at, result, failures, successes, incident, kind)
+	_, err = tx.Exec(ctx, `UPDATE health_state SET attempted_at=$2,result=$3,failures=LEAST($4,1000),successes=LEAST($5,1000),incident_id=NULLIF($6,'')::uuid,incident_kind=$7,warp_checked=$8,opened_at=CASE WHEN $6='' THEN NULL ELSE opened_at END WHERE server_id=$1`, id, at, result, failures, successes, incident, kind, expectWarp)
 	if err != nil {
 		return err
 	}
@@ -154,6 +178,9 @@ func (s *Store) Maintenance(ctx context.Context, u User, id string, minutes int)
 		return ErrNotFound
 	}
 	if _, err = tx.Exec(ctx, `UPDATE health_state SET failures=0,successes=0 WHERE server_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE xray_warp_health SET failures=0,successes=0 WHERE server_id=$1`, id); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE monitor_state SET failures=0, recoveries=0, failed_since=NULL WHERE server_id=$1`, id); err != nil {
@@ -178,7 +205,7 @@ type Notification struct {
 	ReadAt     *time.Time `json:"read_at"`
 }
 
-const visibleNotice = `n.user_id=$1 AND ($2 OR n.kind NOT IN ('management','job_failed','host_offline','host_recovered'))`
+const visibleNotice = `n.user_id=$1 AND ($2 OR n.kind NOT IN ('management','job_failed','host_offline','host_recovered','warp_offline','warp_recovered'))`
 
 func (s *Store) UnreadCount(ctx context.Context, u User) (int, error) {
 	var count int
@@ -192,7 +219,7 @@ func (s *Store) ReadAllNotifications(ctx context.Context, u User) error {
 }
 
 func (s *Store) Inbox(ctx context.Context, u User) ([]Notification, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT n.id::text,n.kind,n.severity,COALESCE(s.display_name,g.name,''),n.created_at,n.read_at,COALESCE(n.gateway_id::text,''),n.actor_names,n.operation,CASE WHEN $2 THEN COALESCE(n.server_id::text,'') ELSE '' END FROM notifications n LEFT JOIN servers s ON s.id=n.server_id LEFT JOIN gateways g ON g.id=n.gateway_id WHERE `+visibleNotice+` ORDER BY n.created_at DESC LIMIT 100`, u.ID, u.Role == "admin")
+	rows, err := s.Pool.Query(ctx, `SELECT n.id::text,n.kind,n.severity,CASE WHEN NOT $2 AND n.operation='warp_awg' THEN '' ELSE COALESCE(s.display_name,g.name,'') END,n.created_at,n.read_at,COALESCE(n.gateway_id::text,''),n.actor_names,CASE WHEN NOT $2 AND n.operation='warp_awg' THEN '' ELSE n.operation END,CASE WHEN $2 THEN COALESCE(n.server_id::text,'') ELSE '' END FROM notifications n LEFT JOIN servers s ON s.id=n.server_id LEFT JOIN gateways g ON g.id=n.gateway_id WHERE `+visibleNotice+` ORDER BY n.created_at DESC LIMIT 100`, u.ID, u.Role == "admin")
 	if err != nil {
 		return nil, err
 	}

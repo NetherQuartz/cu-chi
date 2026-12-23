@@ -8,6 +8,7 @@
 | Xray service | Ownership and running state of the managed Xray container, plus the site container for XHTTP | Administrators |
 | Public XHTTP website | NAS DNS comparison and HTTPS to the configured public IPv4 with certificate verification | Administrators |
 | AmneziaWG probe | Temporary peer on the VPS, tunnel, DNS and HTTPS egress | Administrators and affected profile owners |
+| XHTTP WARP | Technical VLESS client through the live site, Cloudflare trace, DNS and HTTPS | Administrators |
 | Peer handshake | Last observed AmneziaWG handshake | Owner and administrators |
 
 The NAS sees the management route and the VPS sees its local tunnel. Neither can establish whether a particular ISP allows incoming connections. Xray container checks cannot confirm a successful VLESS connection. A failing SSH check alone cannot establish that the VPN is down. The NAS cannot send an alert during its own internet or power outage. No browser or user-network probes run.
@@ -42,6 +43,15 @@ An active server is the main AWG server, a server with a desired ready AWG peer,
 The separate AWG synthetic probe runs about every five minutes on an active, reconciled, idle AWG server. It uses the pinned SSH worker, a temporary peer, the installed image and a separate namespace for DNS and HTTPS. A generation check, remote lock and synthetic public-key journal protect concurrent work and recover interrupted cleanup. A recent SSH collection failure defers this additional SSH attempt. Three repeated failures of one category open a probe incident. Two successful probes close it. A gap over 15 minutes resets the consecutive counts.
 
 Confirmed AWG egress failure targets administrators and owners of desired profiles on that server. Management, pin and configuration failures target administrators only. A later confirmed egress failure can escalate a management incident. Sleeping devices never trigger incidents. The UI offers an hour of maintenance, and the API supports up to one day.
+
+## Verifying WARP
+
+Look for **WARP** on the active server card. The displayed time is the last probe attempt. A sample older than 15 minutes is stale. During maintenance the card shows the maintenance deadline. A successful local check confirms the tested exit at that time. The public website and SSH observations still have their own results.
+
+- On AWG the existing peer probe requires the installed mode to agree with the expected WARP route and the Cloudflare trace to show `warp=on` or `warp=plus`. Administrators receive a WARP label on the existing data-path alert. Family members with affected profiles still receive the ordinary VPN alert.
+- On a published XHTTP node or a node in use by a gateway, a local Xray client connects through the installed Caddy and Xray services. It checks the trace and a public HTTPS domain through the proxy. The temporary client uses the deployment test identity, so subscriber activity stays unchanged. An explicit `warp=off` means the request reached Cloudflare without WARP. A missing trace or failed HTTPS request means the exit could not be verified. Technical failures such as a missing helper are reported separately.
+- A check is due about every five minutes. Three consecutive failures of the same category open one incident, normally within 10–15 minutes. Two successful checks close it. Pending work and recent failed SSH collection can delay checks. A skipped probe, maintenance or a gap over 15 minutes resets the streak. SSH outages have their own host alert.
+- XHTTP alerts are admin-only. VPN failures follow the outages preference, technical failures follow operations. Recovery requires the recovery preference and an accepted outage push for that browser subscription. Service acceptance cannot prove that a device displayed the message. An explicit switch to direct stops WARP checks. Monitoring never changes routing.
 
 ## Reading the graphs
 

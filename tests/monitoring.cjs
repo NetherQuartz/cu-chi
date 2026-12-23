@@ -16,6 +16,7 @@ async function run(browser,width,role,colorScheme){
   {...base,id:'x',hostname:'192.0.2.2',name:'Запад',vpn_state:'checked'}
  ];
  const xray={id:'x',name:'Запад',transport:'xhttp',domain:'site.example',applied:4,revision:4,published:true};
+ const awgHealth={server_id:'a',checked_at:at(4),result:'ok'},xrayHealth={server_id:'x'};
  const rows=Array.from({length:12},(_,i)=>({
   device_id:'phone',device_name:'Телефон',user_id:'me',username:'Alice',server_id:'s'+i,server_name:'Сервер '+i+' '+('ОченьДлинноеИмя'.repeat(4))+' (удалён)',
   upload:12345,download:54321,upload_rate:3943,download_rate:8543,lifetime_upload:8595365,lifetime_download:957424,handshake:at(15),last_at:at(1)
@@ -35,6 +36,19 @@ async function run(browser,width,role,colorScheme){
  const incidents=['net_ssh_only','net_dns','net_network','net_unreachable','net_site','net_server','net_unknown',''];
  const notices=incidents.map(operation=>({kind:'host_offline',operation,severity:'warning',server_id:'x',server_name:xray.name,created_at:at(1)}));
  notices.push({...notices[0],kind:'host_recovered',operation:'',severity:'info'});
+ const warpStart=notices.length;
+ const warpNotices=[
+  ['warp_offline','warp_xhttp',/Xray · Выход через WARP не подтверждён/],
+  ['warp_offline','warp_xhttp_off',/Xray · Запрос прошёл без WARP/],
+  ['warp_offline','warp_xhttp_check',/Xray · Не удалось проверить WARP/],
+  ['warp_recovered','warp_xhttp',/Xray · Выход через WARP подтверждён/],
+  ['outage','warp_awg',/AmneziaWG · Проверка VPN с WARP не прошла/],
+  ['recovery','warp_awg',/AmneziaWG · Выход через WARP подтверждён/]
+ ];
+ for(const [kind,operation] of warpNotices){
+  const server=operation==='warp_awg'?servers[0]:xray;
+  notices.push({...notices[0],kind,operation,server_id:server.id,server_name:server.name});
+ }
  let latestCheck={reachability:success};
  let stamp=at(1);
  const memory={
@@ -65,9 +79,9 @@ async function run(browser,width,role,colorScheme){
    '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
    '/api/admin/servers':servers,'/api/admin/xray':[xray],
    '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp,...(server.id==='x'?latestCheck:{})})),
-   '/api/health':[{server_id:'a',checked_at:at(4),result:'ok'}],
+   '/api/health':[awgHealth,xrayHealth],
    '/api/admin/servers/x/history':xHistory,'/api/admin/servers/a/history':history,
-   '/api/notifications':role==='admin'?notices:[],'/api/push':{preferences:{}},
+   '/api/notifications':role==='admin'?notices:[{kind:'outage',severity:'warning',created_at:at(3)}],'/api/push':{preferences:{}},
    '/api/notifications/unread-count':{count:0},
    '/api/session/activity':{expires_at:'2050-01-01T00:00:00Z'}
   };
@@ -197,16 +211,80 @@ async function run(browser,width,role,colorScheme){
    await page.evaluate(()=>loadServers());
    assert.match(await x.locator('.host-status').innerText(),match);
   }
+  latestCheck={reachability:success};
+  const a=sel('#servers [data-key="a"]');
+  const awgStatus=a.locator('.warp-status'),xrayStatus=x.locator('.warp-status');
+  const reload=()=>page.evaluate(()=>loadServers());
+  servers[0].egress_mode=xray.egress_mode='warp';
+  await reload();
+  assert.equal(await sel('.warp-status').count(),0);
+  servers[0].applied_egress_mode=xray.applied_egress_mode='warp';
+  awgHealth.warp={protocol:'awg',checked_at:at(2),result:'ok',successes:2};
+  xrayHealth.warp={protocol:'xhttp',checked_at:null,result:''};
+  await reload();
+  assert.match(await awgStatus.innerText(),/WARP · AmneziaWG · Выход подтверждён/);
+  assert.doesNotMatch(await a.locator('.host-status').innerText(),/Туннель, DNS/);
+  assert.equal(await awgStatus.locator('time').getAttribute('datetime'),at(2));
+  assert.match(await xrayStatus.innerText(),/Проверок пока нет/);
+  for(const [result,expected] of [
+   ['off',/запрос прошёл без WARP/],['data',/Не удалось подтвердить выход/],
+   ['host_key_mismatch',/Ключ SSH не совпадает/],['management',/проверку по SSH/],
+   ['configuration',/настройками/],['skipped',/пропущена/],['ok',/Выход подтверждён/]
+  ]){
+   xrayHealth.warp={protocol:'xhttp',checked_at:at(1),result};
+   await reload();
+   assert.match(await xrayStatus.innerText(),expected);
+   assert.equal(await xrayStatus.locator('time').getAttribute('datetime'),at(1));
+   assert.equal(await xrayStatus.evaluate(s=>s.classList.contains('host-warning')),!['ok','skipped'].includes(result));
+  }
+  xrayHealth.warp.incident_id='pending';
+  await reload();
+  assert.match(await xrayStatus.innerText(),/ждём повторного подтверждения/);
+  xrayHealth.warp={protocol:'xhttp',checked_at:at(16),result:'ok'};
+  awgHealth.warp={protocol:'awg',checked_at:at(1),result:'data',failures:3,incident_id:'active'};
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Нет свежей проверки/);
+  assert.doesNotMatch(await xrayStatus.innerText(),/Выход подтверждён/);
+  assert.equal(await xrayStatus.locator('time').getAttribute('datetime'),at(16));
+  assert.equal(await sel('.warp-status.host-warning').count(),2);
+  await assertLayout('servers');
+  xrayHealth.maintenance_until=at(-10);
+  servers[0].applied_egress_mode=servers[0].egress_mode='direct';
+  await reload();
+  assert.equal(await sel('.warp-status').count(),0);
+  assert.match(await x.locator('.host-status').innerText(),/Обслуживание до/);
+  assert.match(await a.locator('.host-status').innerText(),/Туннель, DNS/);
+  delete xrayHealth.maintenance_until;
+  xray.applied_egress_mode=xray.egress_mode='direct';
+  await reload();
+  assert.equal(await xrayStatus.count(),0);
   await sel('[data-view="notifications"]').click();
   const cards=sel('#notifications .notice-card');
   await cards.first().waitFor();
   assert.equal(await cards.count(),notices.length);
   const expected=[/Сайт отвечает/,/адрес VPS/,/сеть и DNS на NAS/,/консоли провайдера/,/проверку HTTPS/,/состоянии сервера и контейнеров/,/Причина сбоя/,/Три проверки/,/Две проверки/];
-  for(const [i,match] of expected.entries())assert.match(await cards.nth(i).innerText(),match);
-  assert.doesNotMatch(await sel('#notifications').innerText(),/блокиров|VPN|undefined/);
+  for(const [i,match] of expected.entries()){
+   assert.match(await cards.nth(i).innerText(),match);
+   assert.doesNotMatch(await cards.nth(i).innerText(),/VPN/);
+  }
+  for(const [i,[,,match]] of warpNotices.entries()){
+   const card=cards.nth(warpStart+i);
+   assert.match(await card.innerText(),match);
+   assert.equal(await card.getByRole('button',{name:'К серверу'}).count(),1);
+  }
+  assert.doesNotMatch(await sel('#notifications').innerText(),/блокиров|undefined/);
+  for(const name of ['outages','recovery','operations']){
+   assert.match(await sel('#push-preferences label:has([name='+name+'])').innerText(),/WARP/);
+  }
   await assertLayout('notifications');
+  await cards.nth(warpStart).getByRole('button',{name:'К серверу'}).click();
+  await page.waitForFunction(()=>document.activeElement.dataset.key==='x');
  }else{
   assert.equal(await sel('.host-probe').count(),0);
+  await sel('[data-view="notifications"]').click();
+  await sel('#notifications .notice-card').waitFor();
+  assert.doesNotMatch(await sel('#notifications-view').innerText(),/WARP|К серверу/);
+  assert.match(await sel('#notifications').innerText(),/Проблема с VPN/);
  }
  assert.deepEqual(errors,[]);
  console.log(width,colorScheme,role,'monitoring passed');

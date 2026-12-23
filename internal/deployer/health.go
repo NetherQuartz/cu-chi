@@ -17,8 +17,8 @@ var healthScript string
 
 // Probe touches only a fresh synthetic peer, under the deployment lock. It never
 // reconciles user peers, restarts a runtime, or downloads an image.
-func (SSH) Probe(ctx context.Context, c Credentials, id string, generation int64, settings awg.Settings) string {
-	if !idRE.MatchString(id) || generation < 1 {
+func (SSH) Probe(ctx context.Context, c Credentials, id string, generation int64, settings awg.Settings, expected string) string {
+	if !idRE.MatchString(id) || generation < 1 || (expected != "warp" && expected != "direct") {
 		return "configuration"
 	}
 	client, err := dial(ctx, c)
@@ -44,7 +44,7 @@ func (SSH) Probe(ctx context.Context, c Credentials, id string, generation int64
 		return "configuration"
 	}
 	defer clear(b.Bytes())
-	out, err := run(ctx, client, c.User, healthScript, []string{id, strconv.FormatInt(generation, 10), key.Public}, b.Bytes())
+	out, err := run(ctx, client, c.User, healthScript, []string{id, strconv.FormatInt(generation, 10), key.Public, expected}, b.Bytes())
 	if err != nil {
 		return "management"
 	}

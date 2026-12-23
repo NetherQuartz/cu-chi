@@ -98,6 +98,8 @@ Migration cleanup failures caused by SSH connection failure/timeout on a non-def
 
 ## Per-server WARP egress
 
+Migration 027 records the expected AWG route for each synthetic probe and stores XHTTP WARP results separately from host checks. The worker binds results to the applied revision and domain, rechecks maintenance and active routing before saving, and keeps one incident per route. The XHTTP client reads the unlabelled technical identity locally on the VPS and verifies the live exit via the Caddy network namespace. A mode change to direct retires the XHTTP probe state. See [health and notifications](health-notifications.md#verifying-warp).
+
 Migration 026 extends the shared per-server registration to XHTTP. Separate desired and applied modes are tied to the Xray revision. A first-attempt token prevents a stale rollback result from undoing a later switch. The server config has a userspace WireGuard outbound and a deny outbound. DNS stays on the tunnel and the release probe checks the WARP trace before committing. See [egress behavior and rollback](warp-egress.md).
 
 Migration 014 adds desired/applied egress modes (both default direct) and an encrypted per-server WARP registration. An administrator selects the mode with CSRF protection; enabling requires explicit Cloudflare terms acknowledgement. Queue generations fence concurrent changes while preserving all AWG profile keys, endpoint, addresses and revision. The worker registers via pinned unofficial wgcf on the VPS only when first requested; raw registration never enters logs/APIs and is encrypted under `warp:<server-id>`. Root-only VPS registration caching survives interrupted NAS saves.

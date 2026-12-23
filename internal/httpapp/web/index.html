@@ -62,7 +62,15 @@
  <div class="server-card"><h2>Уведомления на этом устройстве</h2><p id="push-status" class="muted"></p><div class="card-actions"><button id="enable-push" class="button primary">Подключить уведомления</button><button id="disable-push" class="button secondary" hidden>Отключить</button><button id="renew-push" class="button secondary" hidden>Подключить заново</button><button id="test-push" class="button secondary" hidden>Отправить тест себе</button></div><details class="push-help"><summary>Как подключить на телефоне</summary>
  <p>На iPhone выберите «Поделиться» → «На экран Домой». Откройте Củ Chi с новой иконки и подключите уведомления. На Android разрешите уведомления в браузере.</p>
  <p>Пометка «Критично» повышает приоритет отправки. Звуком и режимом «Фокус» управляет устройство.</p></details>
- <p id="push-test-status" class="small muted" role="status"></p><form id="push-preferences" class="push-preferences"><label><input type="checkbox" name="outages"> Сбои VPN на моих серверах</label><label><input type="checkbox" name="recovery"> Восстановление работы</label><label><input type="checkbox" name="reminders"> Напоминания о профилях и новых Xray-серверах</label><label data-admin hidden><input type="checkbox" name="operations"> Недоступность серверов и ошибки управления</label><button type="submit" class="button secondary">Сохранить настройки</button></form><p class="small muted">Выбор категорий действует на всех устройствах. В истории остаются последние 100 событий за 90 дней.</p></div>
+ <p id="push-test-status" class="small muted" role="status"></p>
+ <form id="push-preferences" class="push-preferences">
+  <label><input type="checkbox" name="outages"><span>Сбои VPN на моих серверах<span data-admin hidden>, включая проверки выхода через WARP</span></span></label>
+  <label><input type="checkbox" name="recovery"><span>Восстановление работы<span data-admin hidden> VPN и WARP</span></span></label>
+  <label><input type="checkbox" name="reminders"> Напоминания о профилях и новых Xray-серверах</label>
+  <label data-admin hidden><input type="checkbox" name="operations"> Недоступность серверов и ошибки управления, в том числе при проверке WARP</label>
+  <button type="submit" class="button secondary">Сохранить настройки</button>
+ </form>
+ <p class="small muted">Выбор категорий действует на всех устройствах. В истории остаются последние 100 событий за 90 дней.</p></div>
  <div class="server-card" data-admin hidden><h2>Напомнить об обновлении профилей</h2><p class="muted">Получат только владельцы действующих профилей на прежних серверах.</p><button id="preview-reminders" class="button secondary">Показать получателей</button><p id="reminder-audience" class="small"></p><button id="send-reminders" class="button primary" hidden>Отправить</button></div>
  <div class="section-heading"><h2>История</h2><button id="read-all-notices" class="button secondary" type="button" hidden>Прочитать все</button></div><div id="notifications" class="server-list"></div>
  </section><section id="traffic-view" hidden>

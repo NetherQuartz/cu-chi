@@ -58,8 +58,23 @@ const jobMessages={
  gateway:['Ошибка задания шлюза','Проверьте состояние VM и выбранного сервера.'],
  sync:['Ошибка синхронизации AWG','Сервер не подтвердил изменения конфигурации. Проверьте задание и состояние профилей.']
 };
+function noticeMessage(n){
+ if(n.kind==='job_failed')return jobMessages[n.gateway_id?'gateway':n.operation];
+ if(n.kind==='host_offline')return hostMessages[n.operation];
+ if(!adminView())return;
+ if(n.kind==='warp_offline'){
+  if(n.operation==='warp_xhttp_off')return ['Xray · Запрос прошёл без WARP','По ответу Cloudflare контрольный запрос XHTTP прошёл без WARP. Проверьте режим выхода на сервере.'];
+  if(n.operation==='warp_xhttp_check')return ['Xray · Не удалось проверить WARP','Проверка не завершилась. Проверьте доступ к VPS и настройки Xray.'];
+  return ['Xray · Выход через WARP не подтверждён','Несколько проверок подряд не прошли. Подробности в карточке сервера.'];
+ }
+ if(n.kind==='outage'&&n.operation==='warp_awg')return ['AmneziaWG · Проверка VPN с WARP не прошла','Не удалось подтвердить работу туннеля и выход через WARP. Проверьте сервер.'];
+ if(n.kind==='warp_recovered'||n.kind==='recovery'&&n.operation==='warp_awg'){
+  const service=n.kind==='warp_recovered'?'Xray':'AmneziaWG';
+  return [service+' · Выход через WARP подтверждён','Две проверки подряд прошли успешно.'];
+ }
+}
 function noticeServer(n){
- return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery'].includes(n.kind);
+ return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery','warp_offline','warp_recovered'].includes(n.kind);
 }
 async function openNotice(n){
  if(n.gateway_id)return changeView('gateways');
@@ -81,8 +96,7 @@ async function openNotice(n){
 function noticeCard(n){
  const card=node('article',`server-card notice-card ${n.read_at?'':'unread'}`);
  const top=node('div','card-top');
- const message=n.kind==='job_failed'?jobMessages[n.gateway_id?'gateway':n.operation]:
-  n.kind==='host_offline'?hostMessages[n.operation]:null;
+ const message=noticeMessage(n);
  const severity={critical:'Критично',warning:'Внимание',info:'Информация'};
  top.append(node('h2','',message?.[0]||noticeTitles[n.kind]||'Уведомление'),node('span',`badge ${n.severity==='critical'?'critical':''}`,severity[n.severity]));
  const meta=[n.server_name,n.actor_names?'Запросили · '+n.actor_names:'',dateLabel(n.created_at)].filter(Boolean);

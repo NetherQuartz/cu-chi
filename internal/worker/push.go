@@ -55,7 +55,7 @@ func (w *PushWorker) tick(ctx context.Context) {
 			var sub webpush.Subscription
 			if e == nil && e2 == nil && json.Unmarshal(raw, &sub) == nil {
 				ttl := 3600
-				if j.Kind == "outage" || j.Kind == "management" || j.Kind == "host_offline" || j.Kind == "host_recovered" {
+				if j.Kind == "outage" || j.Kind == "management" || j.Kind == "host_offline" || j.Kind == "host_recovered" || j.Kind == "warp_offline" || j.Kind == "warp_recovered" {
 					ttl = 300
 				}
 				code, _ = push.Send(ctx, w.Client, sub, string(private), public, w.Origin, j.NotificationID, j.Kind, j.Severity, min(ttl, max(1, int(time.Until(j.Expires).Seconds()))), push.Context{ActorNames: j.ActorNames, ServerName: j.ServerName, Operation: j.Operation})

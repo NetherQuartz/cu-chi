@@ -122,3 +122,33 @@ func TestAdministratorIncidentAndOperationMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestWarpIncidentPayloads(t *testing.T) {
+	for _, tc := range []struct{ kind, operation, protocol, phrase string }{
+		{"warp_offline", "warp_xhttp", "Xray", "XHTTP не подтвердил"},
+		{"warp_offline", "warp_xhttp_off", "Xray", "XHTTP прошёл без WARP"},
+		{"warp_offline", "warp_xhttp_check", "Xray", "выполнить проверку выхода XHTTP"},
+		{"warp_recovered", "warp_xhttp", "Xray", "Проверка XHTTP снова"},
+		{"outage", "warp_awg", "AmneziaWG", "работу туннеля"},
+		{"recovery", "warp_awg", "AmneziaWG", "Проверка туннеля снова"},
+	} {
+		payload := string(Payload("id", tc.kind, "warning", Context{
+			ServerName: "Test\nVPS", ActorNames: "private actor", Operation: tc.operation,
+		}))
+		for _, want := range []string{"Test VPS", "WARP", tc.protocol, tc.phrase} {
+			if !strings.Contains(payload, want) {
+				t.Fatalf("missing %q in %s", want, payload)
+			}
+		}
+		if strings.Contains(payload, "private actor") || strings.Contains(payload, tc.operation) {
+			t.Fatalf("internal context exposed in %s", payload)
+		}
+	}
+	// Ordinary AWG notices must not acquire an administrator's labels.
+	for _, kind := range []string{"outage", "recovery"} {
+		payload := string(Payload("id", kind, "info", Context{ServerName: "Private VPS"}))
+		if strings.Contains(payload, "WARP") || strings.Contains(payload, "Private VPS") {
+			t.Fatalf("private server context in ordinary notice: %s", payload)
+		}
+	}
+}

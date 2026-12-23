@@ -90,10 +90,41 @@ func (s *Store) TestPush(ctx context.Context, u User, hash string) error {
 	return err
 }
 
+// A probe belongs to one installed revision. A stale delivery must not
+// describe a replacement deployment, hidden node or maintenance window.
+const currentXrayWarpPush = ` FROM xray_warp_health h
+ JOIN xray_nodes x ON x.server_id=h.server_id JOIN servers s ON s.id=x.server_id
+ WHERE h.server_id=n.server_id AND h.revision=x.applied AND ` + xrayWarpActive + `
+ AND h.attempted_at>now()-interval '15 minutes'
+ AND (s.maintenance_until IS NULL OR s.maintenance_until<now())`
+
+const awgPushAudience = `(u.role='admin' OR EXISTS(
+ SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id
+ WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))`
+
+// AWG probes keep their ordinary family audience. The extra WARP detail
+// is valid only on an active node that still routes AWG through WARP.
+const currentAWGWarpPush = `(n.operation<>'warp_awg' OR (h.warp_checked AND s.applied_egress_mode='warp'
+ AND s.deleted_at IS NULL AND ` + monitorActive + `
+ AND (s.maintenance_until IS NULL OR s.maintenance_until<now())))`
+
 // Enforce role, preferences, incident relevance and current migration audience again
 // immediately before sending. Groups are refreshed at OIDC login, as for sessions.
 const pushEligible = `(n.target_subscription_id IS NULL OR n.target_subscription_id=b.id) AND u.role<>'denied' AND n.expires_at>now() AND n.read_at IS NULL AND
  CASE n.kind WHEN 'management' THEN u.role='admin' AND COALESCE(p.operations,true)
+ WHEN 'warp_offline' THEN u.role='admin' AND EXISTS(SELECT 1 ` + currentXrayWarpPush + `
+   AND h.incident_id=n.incident_id AND h.failures>=3 AND CASE n.operation
+    WHEN 'warp_xhttp_check' THEN h.incident_kind='management' AND COALESCE(p.operations,true)
+     AND h.result IN ('configuration','management','host_key_mismatch')
+    WHEN 'warp_xhttp_off' THEN h.incident_kind='data' AND COALESCE(p.outages,true) AND h.result='off'
+    WHEN 'warp_xhttp' THEN h.incident_kind='data' AND COALESCE(p.outages,true) AND h.result IN ('data','off')
+    ELSE false END)
+ WHEN 'warp_recovered' THEN u.role='admin' AND COALESCE(p.recovery,true)
+   AND EXISTS(SELECT 1 ` + currentXrayWarpPush + `
+    AND h.incident_id IS NULL AND h.result='ok' AND h.successes>=2)
+   AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
+    WHERE prior.user_id=u.id AND prior.server_id=n.server_id AND prior.incident_id=n.incident_id
+    AND prior.kind='warp_offline' AND delivered.status='accepted' AND delivered.subscription_id=b.id)
  WHEN 'host_offline' THEN u.role='admin' AND COALESCE(p.operations,true)
    AND EXISTS(SELECT 1 FROM monitor_state m JOIN servers s ON s.id=m.server_id
     WHERE m.server_id=n.server_id AND m.incident_id=n.incident_id AND m.error<>'' AND m.failures>=3
@@ -105,13 +136,24 @@ const pushEligible = `(n.target_subscription_id IS NULL OR n.target_subscription
    AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
     WHERE prior.user_id=u.id AND prior.incident_id=n.incident_id AND prior.kind='host_offline' AND delivered.status='accepted' AND delivered.subscription_id=b.id)
  WHEN 'job_failed' THEN u.role='admin' AND COALESCE(p.operations,true) AND n.operation<>'migration_cleanup'
- WHEN 'outage' THEN COALESCE(p.outages,true) AND (u.role='admin' OR EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))
- WHEN 'recovery' THEN COALESCE(p.recovery,true) AND EXISTS(SELECT 1 FROM health_state h WHERE h.server_id=n.server_id AND h.incident_id IS NULL AND h.result='ok' AND h.attempted_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id WHERE prior.user_id=u.id AND prior.incident_id=n.incident_id AND prior.kind IN ('outage','management') AND delivered.status='accepted') AND (u.role='admin' OR EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))
+ WHEN 'outage' THEN COALESCE(p.outages,true) AND ` + awgPushAudience + `
+ WHEN 'recovery' THEN COALESCE(p.recovery,true) AND ` + awgPushAudience + `
+   AND EXISTS(SELECT 1 FROM health_state h JOIN servers s ON s.id=h.server_id
+    WHERE h.server_id=n.server_id AND h.incident_id IS NULL AND h.result='ok'
+    AND h.attempted_at>now()-interval '15 minutes' AND ` + currentAWGWarpPush + `)
+   AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
+    WHERE prior.user_id=u.id AND prior.server_id=n.server_id AND prior.incident_id=n.incident_id
+    AND prior.kind IN ('outage','management') AND delivered.status='accepted'
+    AND (n.operation<>'warp_awg' OR delivered.subscription_id=b.id))
  WHEN 'xray_available' THEN COALESCE(p.reminders,true) AND EXISTS(SELECT 1 FROM xray_nodes x WHERE x.server_id=n.server_id AND x.published AND x.applied>0 AND x.error='')
  WHEN 'awg_profile_update' THEN COALESCE(p.reminders,true) AND EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id JOIN servers sr ON sr.id=pr.server_id
  WHERE pr.server_id=n.server_id AND d.user_id=u.id AND pr.desired AND sr.deleted_at IS NULL AND pr.signature_revision<sr.signature_revision)
  WHEN 'reminder' THEN COALESCE(p.reminders,true) AND n.server_id=(SELECT default_server_id FROM vpn_preferences) AND EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id WHERE d.user_id=u.id AND pr.desired AND pr.server_id<>n.server_id)
- ELSE true END AND (n.kind NOT IN ('outage','management') OR EXISTS(SELECT 1 FROM health_state h JOIN servers sr ON sr.id=h.server_id WHERE h.incident_id=n.incident_id AND h.attempted_at>now()-interval '15 minutes' AND (sr.maintenance_until IS NULL OR sr.maintenance_until<now())))`
+ ELSE true END AND (n.kind NOT IN ('outage','management') OR EXISTS(
+   SELECT 1 FROM health_state h JOIN servers s ON s.id=h.server_id
+   WHERE h.server_id=n.server_id AND h.incident_id=n.incident_id AND h.attempted_at>now()-interval '15 minutes'
+   AND (s.maintenance_until IS NULL OR s.maintenance_until<now()) AND ` + currentAWGWarpPush + `
+   AND (n.operation<>'warp_awg' OR (h.result='data' AND h.failures>=3))))`
 
 func (s *Store) QueuePush(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `INSERT INTO push_outbox(notification_id,subscription_id) SELECT n.id,b.id FROM notifications n JOIN users u ON u.id=n.user_id JOIN push_subscriptions b ON b.user_id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE b.created_at<=n.created_at AND `+pushEligible+` ON CONFLICT DO NOTHING`)
@@ -131,7 +173,26 @@ type PushJob struct {
 func (s *Store) ClaimPush(ctx context.Context) (PushJob, error) {
 	var j PushJob
 	lease := cryptobox.ID()
-	err := s.Pool.QueryRow(ctx, `WITH candidate AS (SELECT id FROM push_outbox WHERE status IN ('pending','sending') AND next_at<=now() ORDER BY next_at,id FOR UPDATE SKIP LOCKED LIMIT 1), claimed AS (UPDATE push_outbox SET status='sending',attempts=attempts+1,lease=$1,next_at=now()+interval '2 minutes' WHERE id=(SELECT id FROM candidate) RETURNING *) SELECT c.id,c.lease::text,b.id::text,n.id::text,n.kind,n.severity,b.encrypted_subscription,n.expires_at,c.attempts,(`+pushEligible+`),CASE WHEN u.role='admin' AND n.kind='job_failed' THEN n.actor_names ELSE '' END,CASE WHEN n.kind='xray_available' OR (u.role='admin' AND n.kind IN ('job_failed','management','host_offline','host_recovered')) THEN COALESCE((SELECT display_name FROM servers WHERE id=n.server_id),(SELECT name FROM gateways WHERE id=n.gateway_id),'') ELSE '' END,CASE WHEN n.kind='job_failed' AND n.gateway_id IS NOT NULL THEN 'gateway' ELSE n.operation END FROM claimed c JOIN push_subscriptions b ON b.id=c.subscription_id JOIN notifications n ON n.id=c.notification_id JOIN users u ON u.id=n.user_id LEFT JOIN notification_preferences p ON p.user_id=u.id`, lease).Scan(&j.ID, &j.Lease, &j.SubscriptionID, &j.NotificationID, &j.Kind, &j.Severity, &j.Encrypted, &j.Expires, &j.Attempts, &j.Eligible, &j.ActorNames, &j.ServerName, &j.Operation)
+	err := s.Pool.QueryRow(ctx, `WITH candidate AS (
+ SELECT id FROM push_outbox WHERE status IN ('pending','sending') AND next_at<=now()
+ ORDER BY next_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+ ), claimed AS (
+ UPDATE push_outbox SET status='sending',attempts=attempts+1,lease=$1,next_at=now()+interval '2 minutes'
+ WHERE id=(SELECT id FROM candidate) RETURNING *
+ )
+ SELECT c.id,c.lease::text,b.id::text,n.id::text,n.kind,n.severity,b.encrypted_subscription,n.expires_at,c.attempts,
+ (`+pushEligible+`),
+ CASE WHEN u.role='admin' AND n.kind='job_failed' THEN n.actor_names ELSE '' END,
+ CASE WHEN n.kind='xray_available' OR (u.role='admin' AND
+   (n.kind IN ('job_failed','management','host_offline','host_recovered','warp_offline','warp_recovered')
+    OR (n.kind IN ('outage','recovery') AND n.operation='warp_awg')))
+  THEN COALESCE((SELECT display_name FROM servers WHERE id=n.server_id),(SELECT name FROM gateways WHERE id=n.gateway_id),'')
+  ELSE '' END,
+ CASE WHEN u.role<>'admin' THEN '' WHEN n.kind='job_failed' AND n.gateway_id IS NOT NULL THEN 'gateway' ELSE n.operation END
+ FROM claimed c JOIN push_subscriptions b ON b.id=c.subscription_id JOIN notifications n ON n.id=c.notification_id
+ JOIN users u ON u.id=n.user_id LEFT JOIN notification_preferences p ON p.user_id=u.id`, lease).Scan(
+		&j.ID, &j.Lease, &j.SubscriptionID, &j.NotificationID, &j.Kind, &j.Severity, &j.Encrypted,
+		&j.Expires, &j.Attempts, &j.Eligible, &j.ActorNames, &j.ServerName, &j.Operation)
 	return j, err
 }
 func (s *Store) FinishPush(ctx context.Context, j PushJob, code int, skip bool) error {

@@ -355,16 +355,47 @@ function hostHistory(server,stamp){
  update.addEventListener('click',()=>refresh());
  return details;
 }
+const warpResults={
+ ok:'Выход подтверждён',
+ data:'Не удалось подтвердить выход',
+ off:'Контрольный запрос прошёл без WARP',
+ configuration:'Не удалось выполнить проверку с текущими настройками',
+ management:'Не удалось провести проверку по SSH',
+ host_key_mismatch:'Ключ SSH не совпадает',
+ skipped:'Проверка пропущена'
+};
+function warpStatus(protocol,check){
+ const service=protocol==='awg'?'AmneziaWG':'Xray';
+ const line=node('span','warp-status',`WARP · ${service} · `);
+ if(check?.protocol!==protocol||!check.checked_at){
+  line.append('Проверок пока нет');
+  return line;
+ }
+ const stale=Date.now()-Date.parse(check.checked_at)>15*60*1000;
+ let label=warpResults[check.result]||'Нет результата проверки';
+ if(stale)label='Нет свежей проверки';
+ else if(check.incident_id&&check.result==='ok')label='Проверка прошла, ждём повторного подтверждения';
+ if(stale||check.incident_id||(check.result&&check.result!=='ok'&&check.result!=='skipped'))line.classList.add('host-warning');
+ const when=node('time','',dateLabel(check.checked_at));
+ when.dateTime=check.checked_at;
+ line.append(label+' · ',when);
+ return line;
+}
 function serverMonitoring(server){
  const root=node('section','monitoring');
  const m=state.monitors.find(x=>x.server_id===server.id),v=m?.latest;
  const xray=state.xrayNodes?.find(n=>n.id===server.id&&n.applied);
- const maintenance=state.health?.find(h=>h.server_id===server.id)?.maintenance_until;
+ const health=state.health?.find(h=>h.server_id===server.id),maintenance=health?.maintenance_until;
  const status=node('div','host-status');
  root.append(status);
  if(!server.deleted_at){
   if(maintenance&&Date.parse(maintenance)>Date.now())status.append(node('span','',`Обслуживание до ${dateLabel(maintenance)}`));
-  else if(server.endpoint)status.append(node('span','',healthLabel(server.id)));
+  else{
+   const awgWarp=adminView()&&server.endpoint&&server.applied_egress_mode==='warp';
+   if(awgWarp)status.append(warpStatus('awg',health?.warp));
+   else if(server.endpoint)status.append(node('span','',healthLabel(server.id)));
+   if(adminView()&&xray?.transport==='xhttp'&&xray.applied_egress_mode==='warp')status.append(warpStatus('xhttp',health?.warp));
+  }
  }
  if(!m?.attempted_at&&!v){
   status.append(node('span','muted','Ожидаем первое измерение'));
