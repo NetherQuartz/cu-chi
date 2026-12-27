@@ -118,11 +118,21 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 	if len(details) > 0 {
 		detail = details[0]
 	}
-	awgWarp := (kind == "outage" || kind == "recovery") && detail.Operation == "warp_awg"
+	awgWarp := (kind == "outage" || kind == "recovery") && (detail.Operation == "warp_awg" || detail.Operation == "warp_awg_failed")
 	switch kind {
+	case "warp_reconnect_failed":
+		title = "Xray · Не удалось переподключить WARP"
+		if detail.Operation == "warp_awg" {
+			title = "AmneziaWG · Не удалось переподключить WARP"
+		}
+		body = "Проверьте доступ к VPS и состояние WARP в карточке сервера."
 	case "warp_offline":
 		title = "Xray · Сбой проверки WARP"
 		switch detail.Operation {
+		case "warp_xhttp_failed":
+			body = "После переподключения WARP проверка выхода в интернет снова не прошла."
+		case "warp_xhttp_partial":
+			body = "Cloudflare отвечает, но как минимум два независимых сервиса недоступны."
 		case "warp_xhttp_off":
 			body = "По ответу Cloudflare тестовый запрос XHTTP прошёл без WARP."
 		case "warp_xhttp_check":
@@ -137,6 +147,9 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 		if awgWarp {
 			title = "AmneziaWG · Сбой проверки WARP"
 			body = "Не удалось подтвердить работу туннеля и выхода через WARP. Подробности в панели."
+			if detail.Operation == "warp_awg_failed" {
+				body = "После переподключения WARP проверка выхода в интернет снова не прошла."
+			}
 		}
 	case "recovery":
 		if awgWarp {
@@ -186,7 +199,7 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 		}
 	}
 	if kind == "job_failed" || kind == "management" || kind == "host_offline" || kind == "host_recovered" ||
-		kind == "warp_offline" || kind == "warp_recovered" || awgWarp {
+		kind == "warp_offline" || kind == "warp_recovered" || kind == "warp_reconnect_failed" || awgWarp {
 		if server := pushLabel(detail.ServerName, 60); server != "" {
 			title += " · " + server
 		}

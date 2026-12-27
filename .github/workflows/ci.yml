@@ -117,7 +117,11 @@ jobs:
         env:
           WARP_TEST_IMAGE: cuchi-awg:test
           AWG_TEST_EGRESS: "true"
-        run: go test -v -count=1 ./internal/egress
+          WARP_CHECK_PYTHON_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+        run: |
+          go test -v -count=1 ./internal/egress
+          docker pull "$WARP_CHECK_PYTHON_IMAGE"
+          go test -v -count=1 -run '^(TestAWGWarpReconnectRuntime|TestWarpCheckAWGClient)$' ./internal/deployer
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         if: github.event_name != 'pull_request'
         with:

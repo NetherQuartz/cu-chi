@@ -78,7 +78,7 @@ func (w *Worker) lead(ctx context.Context) {
 				slog.Warn("VPS protection queue unavailable")
 				return
 			}
-			if w.xrayNext(ctx) || w.gatewayNext(ctx) {
+			if w.xrayNext(ctx) || w.gatewayNext(ctx) || w.reconnectNext(ctx) {
 				continue
 			}
 			w.observeNext(ctx)

@@ -125,6 +125,11 @@ func TestAdministratorIncidentAndOperationMessages(t *testing.T) {
 
 func TestWarpIncidentPayloads(t *testing.T) {
 	for _, tc := range []struct{ kind, operation, protocol, phrase string }{
+		{"warp_reconnect_failed", "warp_awg", "AmneziaWG", "Проверьте доступ"},
+		{"warp_reconnect_failed", "warp_xhttp", "Xray", "Проверьте доступ"},
+		{"warp_offline", "warp_xhttp_partial", "Xray", "независимых сервиса"},
+		{"warp_offline", "warp_xhttp_failed", "Xray", "После переподключения"},
+		{"outage", "warp_awg_failed", "AmneziaWG", "После переподключения"},
 		{"warp_offline", "warp_xhttp", "Xray", "XHTTP не подтвердил"},
 		{"warp_offline", "warp_xhttp_off", "Xray", "XHTTP прошёл без WARP"},
 		{"warp_offline", "warp_xhttp_check", "Xray", "выполнить проверку выхода XHTTP"},

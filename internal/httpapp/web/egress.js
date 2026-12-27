@@ -1,7 +1,8 @@
 'use strict';
 Object.assign(actions,{
  'server.xray_egress_warp_queued':'Для Xray запрошен выход через WARP',
- 'server.xray_egress_direct_queued':'Для Xray запрошен прямой выход'
+ 'server.xray_egress_direct_queued':'Для Xray запрошен прямой выход',
+ 'server.warp_reconnect_requested':'Запрошено переподключение WARP'
 });
 let egressSelection = null;
 const egressErrors={
@@ -15,6 +16,87 @@ function egressError(code) {
  return egressErrors[code]||code;
 }
 const egressName=mode=>mode==='warp'?'WARP':'прямой выход';
+const warpSteps={
+ queued:'Переподключение в очереди',running:'Переподключаем WARP',
+ verifying:'Проверяем выход после переподключения',recovered:'Переподключение прошло успешно',
+ failed:'Не удалось восстановить выход',cancelled:'Переподключение отменено'
+};
+function reconnectingWarp(check){
+ return ['queued','running','verifying'].includes(check?.reconnect_state);
+}
+function openEgress(server,xray,mode){
+ const service=xray?'Xray':'AmneziaWG';
+ const reconnect=mode==='reconnect';
+ egressSelection={id:server.id,mode,xray:!!xray,owner:state.me.user.id};
+ $('#egress-title').textContent=reconnect?'Переподключить WARP?':`Включить ${egressName(mode)} для ${service}?`;
+ $('#egress-description').textContent=reconnect?
+  `На сервере «${server.name}» заново подключим ${service} к WARP. Прямой выход останется выключенным.`:
+  `Трафик ${service} на сервере «${server.name}» будет выходить в интернет ${mode==='warp'?'через Cloudflare':'с IP этого VPS'}.`;
+ $('#egress-warp-help').hidden=mode!=='warp';
+ const check=$('#egress-form').elements.accept_terms;
+ check.checked=false;check.required=mode==='warp';check.disabled=mode!=='warp';
+ $('#egress-form button[type=submit]').textContent=reconnect?'Переподключить':'Применить';
+ openDialog('egress');
+ $('#egress-dialog').scrollTop=0;
+}
+function warpAddresses(sample){
+ const row=node('dl','warp-addresses');
+ for(const [name,value] of [['AWS',sample.external_ip],['Cloudflare',sample.trace_ip]]){
+  row.append(node('dt','',name),node('dd','',value||'—'));
+ }
+ return row;
+}
+function openWarpHistory(server,check){
+ if(!adminView())return;
+ $('#warp-history-server').textContent=server.name+' · '+(check.protocol==='awg'?'AmneziaWG':'Xray');
+ const list=$('#warp-history-list');
+ list.replaceChildren();
+ for(const sample of check.ip_history){
+  const entry=node('li'),time=node('time','',dateLabel(sample.at));
+  time.dateTime=sample.at;
+  entry.append(time,warpAddresses(sample));
+  list.append(entry);
+ }
+ const dialog=$('#warp-history-dialog');
+ dialog.showModal();
+ dialog.scrollTop=0;
+}
+function warpTools(server,xray,check,disabled){
+ const tools=node('div','warp-tools'),controls=node('div','card-actions');
+ const inProgress=reconnectingWarp(check);
+ const cooldown=Date.parse(check.next_allowed_at)>Date.now();
+ if(check.trace_ip||check.external_ip){
+  const stamp=node('time','small','Замер IP · '+dateLabel(check.checked_at));
+  if(check.checked_at)stamp.dateTime=check.checked_at;
+  tools.append(stamp,warpAddresses(check));
+ }
+ if(warpSteps[check.reconnect_state]){
+  const status=node('div','warp-attempt');
+  const tone=inProgress?'progress':check.reconnect_state==='failed'?'warning':'';
+  const details=[check.automatic?'Автоматически':'Вручную'];
+  if(check.attempts>1)details.push('Попыток · '+check.attempts);
+  if(check.reconnect_at)details.push(dateLabel(check.reconnect_at));
+  status.append(statusTag(warpSteps[check.reconnect_state],tone),node('span','small',details.join(' · ')));
+  tools.append(status);
+  if(check.reconnect_state==='failed'){
+   const result=Date.parse(check.checked_at)>=Date.parse(check.reconnect_at)?check.result:'';
+   const reason=warpResults[check.reconnect_error]||warpResults[result]||'Проверка после переподключения ещё не завершена';
+   tools.append(node('p','small',reason));
+  }
+ }
+ const reconnect=actionButton('Переподключить WARP',()=>openEgress(server,xray,'reconnect'));
+ reconnect.setAttribute('aria-haspopup','dialog');
+ reconnect.disabled=disabled||inProgress||cooldown;
+ controls.append(reconnect);
+ if(check.ip_history?.length){
+  const history=actionButton('История IP',()=>openWarpHistory(server,check));
+  history.setAttribute('aria-haspopup','dialog');
+  controls.append(history);
+ }
+ tools.append(controls);
+ if(cooldown&&!inProgress)tools.append(node('p','small','Повтор доступен с '+dateLabel(check.next_allowed_at)));
+ return tools;
+}
 function egressControl(server,busy,xray) {
  const source=xray||server,protocol=xray?'Xray':'AmneziaWG';
  const desired=source.egress_mode||'direct',applied=source.applied_egress_mode||'direct';
@@ -38,21 +120,27 @@ function egressControl(server,busy,xray) {
   button.setAttribute('aria-haspopup','dialog');
   const duplicate=mode===desired&&(pending||mode===applied&&!failure);
   button.disabled=duplicate||(mode==='warp'&&conflict)||(!!xray&&hardeningPending(server));
-  button.addEventListener('click',()=>{
-   egressSelection={id:server.id,mode,xray:!!xray,owner:state.me.user.id};
-   $('#egress-title').textContent=mode==='warp'?'Включить WARP для '+protocol+'?':'Включить прямой выход для '+protocol+'?';
-   $('#egress-description').textContent=`Трафик ${protocol} на сервере «${server.name}» будет выходить в интернет ${mode==='warp'?'через Cloudflare':'с IP этого VPS'}.`;
-   $('#egress-warp-help').hidden=mode!=='warp';
-   const check=$('#egress-form').elements.accept_terms;check.checked=false;check.required=mode==='warp';check.disabled=mode!=='warp';
-   openDialog('egress');
-   $('#egress-dialog').scrollTop=0;
-  });controls.append(button);
+  button.addEventListener('click',()=>openEgress(server,xray,mode));
+  controls.append(button);
  }
- box.append(controls);return box;
+ box.append(controls);
+ const health=state.health?.find(h=>h.server_id===server.id);
+ if(adminView()&&applied==='warp'&&health?.warp?.protocol===(xray?'xhttp':'awg')){
+  const blocked=desired!==applied||busy||pending||xray?.error||conflict||hardeningPending(server)||Date.parse(health.maintenance_until)>Date.now();
+  box.append(warpTools(server,xray,health.warp,blocked));
+ }
+ return box;
 }
 bindForm('egress',async form=>{
  const selected=egressSelection;
  if(!selected||!adminView()||selected.owner!==state.me.user.id)throw new Error('Войдите как администратор и выберите сервер заново.');
+ if(selected.mode==='reconnect'){
+  await api(`/api/admin/servers/${selected.id}/warp/reconnect`,{method:'POST',body:JSON.stringify({protocol:selected.xray?'xhttp':'awg'})});
+  $('#egress-dialog').close();
+  notify('Переподключение WARP в очереди');
+  await loadServers();
+  return;
+ }
  const path=`/api/admin/servers/${selected.id}/${selected.xray?'xray/':''}egress`;
  const data={mode:selected.mode,accept_terms:selected.mode==='warp'&&form.elements.accept_terms.checked};
  try{await api(path,{method:'POST',body:JSON.stringify(data)});}

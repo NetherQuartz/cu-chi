@@ -62,19 +62,24 @@ function noticeMessage(n){
  if(n.kind==='job_failed')return jobMessages[n.gateway_id?'gateway':n.operation];
  if(n.kind==='host_offline')return hostMessages[n.operation];
  if(!adminView())return;
+ if(n.kind==='warp_reconnect_failed'||n.kind==='warp_offline'&&n.operation==='warp_xhttp_failed'||n.kind==='outage'&&n.operation==='warp_awg_failed'){
+  const service=n.operation?.startsWith('warp_awg')?'AmneziaWG':'Xray';
+  return [service+' · Не удалось восстановить WARP','После переподключения выход не подтверждён. Проверьте результаты в карточке сервера.'];
+ }
  if(n.kind==='warp_offline'){
   if(n.operation==='warp_xhttp_off')return ['Xray · Запрос прошёл без WARP','По ответу Cloudflare контрольный запрос XHTTP прошёл без WARP. Проверьте режим выхода на сервере.'];
+  if(n.operation==='warp_xhttp_partial')return ['Xray · Через WARP доступны не все сайты','Cloudflare подтверждает WARP, но большинство внешних проверок не прошли.'];
   if(n.operation==='warp_xhttp_check')return ['Xray · Не удалось проверить WARP','Проверка не завершилась. Проверьте доступ к VPS и настройки Xray.'];
   return ['Xray · Выход через WARP не подтверждён','Несколько проверок подряд не прошли. Подробности в карточке сервера.'];
  }
  if(n.kind==='outage'&&n.operation==='warp_awg')return ['AmneziaWG · Проверка VPN с WARP не прошла','Не удалось подтвердить работу туннеля и выход через WARP. Проверьте сервер.'];
- if(n.kind==='warp_recovered'||n.kind==='recovery'&&n.operation==='warp_awg'){
+ if(n.kind==='warp_recovered'||n.kind==='recovery'&&['warp_awg','warp_awg_failed'].includes(n.operation)){
   const service=n.kind==='warp_recovered'?'Xray':'AmneziaWG';
   return [service+' · Выход через WARP подтверждён','Две проверки подряд прошли успешно.'];
  }
 }
 function noticeServer(n){
- return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery','warp_offline','warp_recovered'].includes(n.kind);
+ return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery','warp_offline','warp_recovered','warp_reconnect_failed'].includes(n.kind);
 }
 async function openNotice(n){
  if(n.gateway_id)return changeView('gateways');
@@ -88,7 +93,8 @@ async function openNotice(n){
  if(server.deleted_at){serverFilter='archive';renderServers();}
  const card=[...$('#servers').children].find(c=>c.dataset.key===server.id);
  if(!card)return;
- if(n.kind==='job_failed'&&!server.deleted_at)$('.server-settings',card).open=true;
+ const warpIssue=n.kind==='warp_reconnect_failed'||['warp_offline','outage'].includes(n.kind)&&n.operation?.startsWith('warp_');
+ if(!server.deleted_at&&(n.kind==='job_failed'||warpIssue))$('.server-settings',card).open=true;
  card.tabIndex=-1;
  card.focus({preventScroll:true});
  card.scrollIntoView({block:'start'});

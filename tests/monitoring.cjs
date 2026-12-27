@@ -41,12 +41,17 @@ async function run(browser,width,role,colorScheme){
   ['warp_offline','warp_xhttp',/Xray · Выход через WARP не подтверждён/],
   ['warp_offline','warp_xhttp_off',/Xray · Запрос прошёл без WARP/],
   ['warp_offline','warp_xhttp_check',/Xray · Не удалось проверить WARP/],
+  ['warp_offline','warp_xhttp_partial',/Xray · Через WARP доступны не все сайты/],
+  ['warp_offline','warp_xhttp_failed',/Xray · Не удалось восстановить WARP/],
+  ['warp_reconnect_failed','warp_xhttp',/Xray · Не удалось восстановить WARP/],
+  ['warp_reconnect_failed','warp_awg',/AmneziaWG · Не удалось восстановить WARP/],
+  ['outage','warp_awg_failed',/AmneziaWG · Не удалось восстановить WARP/],
   ['warp_recovered','warp_xhttp',/Xray · Выход через WARP подтверждён/],
   ['outage','warp_awg',/AmneziaWG · Проверка VPN с WARP не прошла/],
   ['recovery','warp_awg',/AmneziaWG · Выход через WARP подтверждён/]
  ];
  for(const [kind,operation] of warpNotices){
-  const server=operation==='warp_awg'?servers[0]:xray;
+  const server=operation.startsWith('warp_awg')?servers[0]:xray;
   notices.push({...notices[0],kind,operation,server_id:server.id,server_name:server.name});
  }
  let latestCheck={reachability:success};
@@ -58,11 +63,21 @@ async function run(browser,width,role,colorScheme){
   kills:[{at:at(15),source:'kernel',process:'xray',rss_kib:786432,tasks:{xray_kib:786432,caddy_kib:68608,other_kib:262144,victim_anon_kib:737280}}]
  };
  let memoryChecks=0;
+ const reconnects=[];
  await page.route('**/*',async r=>{
   const url=new URL(r.request().url()),p=url.pathname;
   if(url.hostname!=='127.0.0.1'){errors.push('external request');return r.abort();}
   if(!p.startsWith('/api/'))return r.fulfill({path:path.join(root,p==='/'?'index.html':p)});
   if(role!=='admin'&&p.startsWith('/api/admin/'))errors.push('admin route as user');
+  if(p.endsWith('/warp/reconnect')){
+   const request=r.request();
+   reconnects.push([p,request.method(),request.headers()['x-csrf-token'],request.postDataJSON()]);
+   if(reconnects.length===1)return r.fulfill({status:429,json:{error:'Дождитесь следующей попытки'}});
+   if(reconnects.length===2)return r.fulfill({status:409,json:{error:'Сервер занят'}});
+   const check=p.includes('/x/')?xrayHealth.warp:awgHealth.warp;
+   check.reconnect_state='queued';
+   return r.fulfill({status:202,json:{status:'queued'}});
+  }
   if(p==='/api/admin/servers/x/memory-check'){
    memoryChecks++;
    if(r.request().method()!=='POST'||r.request().headers()['x-csrf-token']!=='token'||r.request().postData()!=='{}')errors.push('bad memory request');
@@ -226,6 +241,72 @@ async function run(browser,width,role,colorScheme){
   assert.doesNotMatch(await a.locator('.host-status').innerText(),/Туннель, DNS/);
   assert.equal(await awgStatus.locator('time').getAttribute('datetime'),at(2));
   assert.match(await xrayStatus.innerText(),/Проверок пока нет/);
+  const reconnect=server=>server.getByRole('button',{name:'Переподключить WARP',exact:true});
+  const warpDialog=sel('#egress-dialog');
+  const confirm=warpDialog.getByRole('button',{name:'Переподключить',exact:true});
+  const tools=x.locator('.warp-tools');
+  const sample={external_ip:'203.0.113.56',trace_ip:'192.0.2.11'};
+  xrayHealth.warp={...xrayHealth.warp,...sample,checked_at:at(1),result:'partial',tested:3,passed:1,
+   ip_history:[{...sample,at:at(1)},{at:at(6),trace_ip:'192.0.2.10'}]};
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Часть сайтов недоступна · Внешние проверки 1 из 3/);
+  assert.match(await tools.innerText(),/203\.0\.113\.56/);
+  assert.equal(await tools.locator('time').getAttribute('datetime'),at(1));
+  assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+  if(process.env.CUCHI_SCREENSHOTS)await x.getByRole('group',{name:'Выход в интернет · Xray'}).screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-'+width+'.png')});
+  await tools.getByRole('button',{name:'История IP'}).click();
+  const log=page.getByRole('dialog',{name:'История IP'});
+  const entries=log.locator('li');
+  assert.equal(await entries.count(),2);
+  assert.equal(await entries.first().locator('time').getAttribute('datetime'),at(1));
+  assert.deepEqual(await entries.first().locator('dd').allTextContents(),[sample.external_ip,sample.trace_ip]);
+  assert.deepEqual(await entries.last().locator('dd').allTextContents(),['—','192.0.2.10']);
+  assert.equal(await log.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  if(process.env.CUCHI_SCREENSHOTS)await log.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-log-'+width+'.png')});
+  await page.keyboard.press('Escape');
+  await reconnect(x).click();
+  assert.match(await warpDialog.innerText(),/Запад.*Xray/);
+  assert.match(await warpDialog.innerText(),/Смена внешнего IP не гарантирована/);
+  assert.equal(await warpDialog.locator('[name=accept_terms]').isDisabled(),true);
+  assert.equal(await warpDialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await warpDialog.getByRole('button',{name:'Отмена'}).click();
+  assert.equal(reconnects.length,0);
+  await reconnect(x).click();
+  await confirm.click();
+  await warpDialog.getByText('Дождитесь следующей попытки').waitFor();
+  await confirm.click();
+  await warpDialog.getByText('Сервер занят').waitFor();
+  await confirm.click();
+  await tools.getByText('Переподключение в очереди').waitFor();
+  assert.equal(await reconnect(x).isDisabled(),true);
+  assert.deepEqual(reconnects,Array(3).fill(['/api/admin/servers/x/warp/reconnect','POST','token',{protocol:'xhttp'}]));
+  const scrollY=await page.evaluate(()=>window.scrollY);
+  for(const [status,label] of [['running',/Переподключаем/],['verifying',/Проверяем выход/],['failed',/Не удалось/]]){
+   xrayHealth.warp.reconnect_state=status;
+   xrayHealth.warp.automatic=true;
+   xrayHealth.warp.reconnect_at=at(0);
+   xrayHealth.warp.next_allowed_at=at(-2);
+   if(status==='failed')xrayHealth.warp.reconnect_error='host_key_mismatch';
+   await reload();
+   assert.match(await tools.innerText(),label);
+   assert.match(await tools.innerText(),/Автоматически/);
+   assert.equal(await reconnect(x).isDisabled(),true);
+   assert.ok(Math.abs((await page.evaluate(()=>window.scrollY))-scrollY)<3);
+  }
+  assert.match(await tools.innerText(),/Повтор доступен с/);
+  assert.match(await tools.innerText(),/Ключ SSH не совпадает/);
+  assert.match(await xrayStatus.innerText(),/Не удалось восстановить выход · Ключ SSH не совпадает/);
+  Object.assign(xrayHealth.warp,{result:'ok',passed:2,next_allowed_at:at(1),reconnect_state:'recovered',reconnect_error:''});
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Выход подтверждён · Внешние проверки 2 из 3/);
+  assert.equal(await reconnect(x).isEnabled(),true);
+  await a.locator('.server-settings > summary').click();
+  await reconnect(a).click();
+  assert.match(await warpDialog.innerText(),/Север.*AmneziaWG/);
+  await confirm.click();
+  await a.locator('.warp-tools').getByText('Переподключение в очереди').waitFor();
+  assert.deepEqual(reconnects.at(-1),['/api/admin/servers/a/warp/reconnect','POST','token',{protocol:'awg'}]);
+  await a.locator('.server-settings > summary').click();
   for(const [result,expected] of [
    ['off',/запрос прошёл без WARP/],['data',/Не удалось подтвердить выход/],
    ['host_key_mismatch',/Ключ SSH не совпадает/],['management',/проверку по SSH/],
@@ -253,11 +334,14 @@ async function run(browser,width,role,colorScheme){
   await reload();
   assert.equal(await sel('.warp-status').count(),0);
   assert.match(await x.locator('.host-status').innerText(),/Обслуживание до/);
+  assert.equal(await reconnect(x).isDisabled(),true);
+  assert.equal(await a.locator('.warp-tools').count(),0);
   assert.match(await a.locator('.host-status').innerText(),/Туннель, DNS/);
   delete xrayHealth.maintenance_until;
   xray.applied_egress_mode=xray.egress_mode='direct';
   await reload();
   assert.equal(await xrayStatus.count(),0);
+  assert.equal(await sel('.warp-tools').count(),0);
   await sel('[data-view="notifications"]').click();
   const cards=sel('#notifications .notice-card');
   await cards.first().waitFor();

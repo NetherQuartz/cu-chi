@@ -427,6 +427,11 @@ func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) err
 			if err != nil {
 				return err
 			}
+			if t.EgressMode != "warp" {
+				if _, err = tx.Exec(ctx, `DELETE FROM warp_watch WHERE server_id=$1 AND protocol='awg'`, j.ServerID); err != nil {
+					return err
+				}
+			}
 			if _, err = tx.Exec(ctx, "DELETE FROM pending_device_removals WHERE server_id=$1 AND generation<=$2", j.ServerID, t.Generation); err != nil {
 				return err
 			}

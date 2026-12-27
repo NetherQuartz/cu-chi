@@ -85,6 +85,28 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 .server-settings{margin-top:12px;font-size:13px}
 .server-settings .card-actions{margin-top:8px}
 .server-settings .egress-control{margin:12px 0 0}
+.warp-tools{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.warp-tools .small,.warp-addresses dt,#warp-history-dialog .muted{color:var(--ink-muted)}
+.warp-addresses{
+ display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;
+ margin:6px 0 0;font-size:13px;font-variant-numeric:tabular-nums;line-height:1.55
+}
+.warp-addresses dd{margin:0;font-weight:550;overflow-wrap:anywhere}
+.warp-attempt{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.egress-control .button{white-space:normal;max-width:100%}
+.egress-control .button:disabled{cursor:not-allowed}
+#egress-dialog,#warp-history-dialog{overflow-wrap:anywhere}
+#egress-form .dialog-actions{flex-wrap:wrap}
+#warp-history-dialog{overscroll-behavior:contain}
+#warp-history-server{font-weight:550;font-size:14px;margin-bottom:6px}
+#warp-history-list{list-style:none;padding:0;margin:16px 0 0}
+#warp-history-list li{border-top:1px solid var(--line);padding:12px 0}
+#warp-history-list li:last-child{padding-bottom:0}
+#warp-history-list time{font-size:12px;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+@container(min-width:550px){
+ .warp-tools .warp-addresses{grid-template-columns:repeat(4,max-content)}
+ .warp-tools .warp-addresses dd{max-width:18ch}
+}
 .inventory .monitoring{margin-top:12px}
 #xray-import input,#xray-import textarea{margin:8px 0 12px}
 #xray-import img,#profile-qr{display:block;max-width:100%;height:auto;margin:14px auto 0;border-radius:8px}

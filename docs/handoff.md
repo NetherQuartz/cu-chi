@@ -1,6 +1,6 @@
 # Session handoff
 
-Last updated 2026-12-23. This file intentionally contains no private infrastructure details or credentials.
+Last updated 2026-12-27. This file intentionally contains no private infrastructure details or credentials.
 
 ## Owner decisions
 
@@ -445,3 +445,11 @@ Additional upgrade check used an isolated PostgreSQL schema initialized at 020 w
 - [GitHub Actions](https://github.com/NetherQuartz/cu-chi/actions/runs/51233389054) passed. Smoke-tested `6f2cd42` on linux/arm64 and linux/amd64, upgrading a disposable migration 026 database with all prior notice kinds and a historical AWG sample. History survived and the sample did not count as a WARP confirmation.
 - Deployed `6f2cd42` on DSM. Verified the full Compose digest with only the two expected tag changes, new assets, app readiness, backups before and after the change, unchanged profiles and subscriptions, and the active AWG gateway. Both live cards reported two consecutive successful WARP checks about five minutes apart. Browser registration and alert categories were verified. Outage and recovery routing was tested locally without sending production pushes.
 - If an exit alert recurs, compare its timestamp with the host and public website checks. An isolated failed probe can reflect a control endpoint outage. Do not infer VPS filtering from a failed trace.
+
+## 2026-12-27 WARP partial connectivity
+
+A live Android client could reach Cloudflare while unrelated services timed out. A brief owner-authorized direct comparison was reverted. Keep both active exits on WARP. A change of observed IP is neither guaranteed nor proof of recovery.
+
+Migration 028 adds per-route controls through the existing technical clients, bounded recovery and an admin-only history. See [health](health-notifications.md#verifying-warp) and [reconnecting WARP](warp-egress.md#reconnecting-warp). A portal update is sufficient. Keep the existing registrations, subscriptions, server images and gateway settings. On rollout, verify both server cards after the first scheduled checks and observe the next natural outage for recovery and physical push delivery.
+
+Local verification passed with isolated PostgreSQL, Go race tests, vet and all five browser suites. Disposable Docker tests verified real AWG probe traffic and both reconnect paths. All three external probes use the tunnel DNS. A shared DNS fault can therefore look like a partial outage.

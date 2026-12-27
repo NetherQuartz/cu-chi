@@ -426,6 +426,9 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 			return nil
 		}
 		if w.EgressMode != "warp" {
+			if _, err = tx.Exec(ctx, `DELETE FROM warp_watch WHERE server_id=$1 AND protocol='xhttp'`, w.ID); err != nil {
+				return err
+			}
 			if _, err = tx.Exec(ctx, `DELETE FROM xray_warp_health WHERE server_id=$1`, w.ID); err != nil {
 				return err
 			}

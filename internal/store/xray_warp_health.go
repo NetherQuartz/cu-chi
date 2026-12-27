@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 )
 
 type WarpHealth struct {
+	WarpRecovery
 	Protocol  string     `json:"protocol"`
 	At        *time.Time `json:"checked_at"`
 	Result    string     `json:"result"`
@@ -35,7 +37,8 @@ func (s *Store) NextXrayWarpProbe(ctx context.Context) (XrayWarpTarget, error) {
 	err := s.Pool.QueryRow(ctx, `SELECT s.id::text,x.domain,x.applied
  FROM servers s JOIN xray_nodes x ON x.server_id=s.id LEFT JOIN xray_warp_health h ON h.server_id=s.id
  WHERE `+xrayWarpActive+` AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
- AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes')
+ AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes' OR
+ EXISTS(SELECT 1 FROM warp_watch w WHERE w.server_id=s.id AND w.protocol='xhttp' AND w.revision=x.applied AND w.next_check<=now()))
  ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&t.ID, &t.Domain, &t.Revision)
 	return t, err
 }
@@ -53,6 +56,13 @@ func warpClass(result string) string {
 }
 
 func (s *Store) SaveXrayWarpProbe(ctx context.Context, t XrayWarpTarget, at time.Time, result string) error {
+	return s.SaveXrayWarpDetails(ctx, t, at, egress.WarpCheck{Result: result})
+}
+func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at time.Time, check egress.WarpCheck) error {
+	result := check.Result
+	if result == "partial" {
+		result = "data"
+	}
 	at = at.UTC().Truncate(time.Microsecond)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -81,6 +91,10 @@ func (s *Store) SaveXrayWarpProbe(ctx context.Context, t XrayWarpTarget, at time
 	}
 	class := warpClass(result)
 	failures, successes = probeCounts(at.Sub(last), warpClass(old), class, failures, successes)
+	reconnectFailed, err := saveWarpCheck(ctx, tx, t.ID, "xhttp", t.Revision, at, check, successes)
+	if err != nil {
+		return err
+	}
 	recovered := incident != "" && successes >= 2
 	open := failures >= 3 && (incident == "" || (kind == "management" && class == "data"))
 	if incident != "" && (recovered || open) {
@@ -107,6 +121,10 @@ func (s *Store) SaveXrayWarpProbe(ctx context.Context, t XrayWarpTarget, at time
 			op, severity = "warp_xhttp_check", "warning"
 		} else if result == "off" {
 			op = "warp_xhttp_off"
+		} else if reconnectFailed {
+			op = "warp_xhttp_failed"
+		} else if check.Result == "partial" {
+			op = "warp_xhttp_partial"
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
  SELECT id,$2,'warp_offline',$3,$1,$4,$5 FROM users WHERE role='admin' ON CONFLICT DO NOTHING`,

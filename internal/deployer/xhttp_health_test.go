@@ -18,13 +18,13 @@ func TestXHTTPHealthResults(t *testing.T) {
 	if err := exec.Command("bash", "-n", "-c", xhttpHealth).Run(); err != nil {
 		t.Fatal(err)
 	}
-	for _, result := range []string{"ok", "off", "data", "configuration", "skipped", "management"} {
-		if got := xhttpProbeResult("XHTTP_HEALTH_" + result + "\n"); got != result {
+	for _, result := range []string{"configuration", "skipped", "management"} {
+		if got := xhttpEvidence("XHTTP_HEALTH_" + result + "\n").Result; got != result {
 			t.Errorf("%s became %s", result, got)
 		}
 	}
-	for _, unexpected := range []string{"", "ok", "XHTTP_HEALTH_unknown", "XHTTP_HEALTH_ok\nerror", "XHTTP_HEALTH_host_key_mismatch"} {
-		if xhttpProbeResult(unexpected) != "management" {
+	for _, unexpected := range []string{"", "ok", "XHTTP_HEALTH_ok", "XHTTP_HEALTH_unknown", "XHTTP_HEALTH_ok\nerror", "XHTTP_HEALTH_host_key_mismatch"} {
+		if xhttpEvidence(unexpected).Result != "management" {
 			t.Fatal("unexpected response accepted")
 		}
 	}
@@ -84,46 +84,15 @@ config=$(python3 ` + code
 	}
 }
 
-func TestXHTTPHealthEvidence(t *testing.T) {
-	_, tail, ok := strings.Cut(xhttpHealth, "proxy=(")
-	code, _, end := strings.Cut(tail, "\n# A failed or killed")
-	if !ok || !end {
-		t.Fatal("missing proxy check")
-	}
-	script := `set -euo pipefail
-pid=123
-trace_response=$1
-web=$2
-nsenter(){
- [[ "$*" == *"--socks5-hostname 127.0.0.1:1080"* ]] || return 1
- case "${!#}" in
- https://1.1.1.1/cdn-cgi/trace) printf '%s' "$trace_response";;
- https://example.org/) printf '\n%s' "$web";;
- *) return 1;;
- esac
-}
-proxy=(` + code + "\nprintf '%s' \"$result\""
-	for _, tc := range []struct{ trace, web, want string }{
-		{"warp=on\n200", "200", "ok"}, {"warp=plus\n200", "200", "ok"}, {"warp=off\n200", "200", "off"},
-		{"warp=off\n302", "200", "data"}, {"warp=on\n200", "503", "data"}, {"notwarp=on\n200", "200", "data"},
-		{"warp=on\nwarp=off\n200", "200", "data"}, {"warp=on\n301", "200", "data"}, {"", "200", "data"},
-	} {
-		out, err := exec.Command("bash", "-c", script, "--", tc.trace, tc.web).CombinedOutput()
-		if err != nil || string(out) != tc.want {
-			t.Errorf("%+v => %q (%v)", tc, out, err)
-		}
-	}
-}
-
 // The actual probe runs over a real XHTTP connection. An internal Docker
-// network and a private CA keep both HTTPS controls entirely inside the test.
+// network and a private CA keep all HTTPS controls entirely inside the test.
 func TestXHTTPDeploymentHealth(t *testing.T) {
 	if os.Getenv("XHTTP_DEPLOY_TEST") != "true" {
 		t.Skip("requires disposable Docker runner")
 	}
 	const domain = "clock.example"
 	root := t.TempDir()
-	ca := fixtureTLS(t, root, domain, "example.org", "1.1.1.1")
+	ca := fixtureTLS(t, root, domain, "checkip.amazonaws.com", "connectivitycheck.gstatic.com", "www.apple.com", "1.1.1.1")
 	id := cryptobox.ID()
 	prefix := "probe-" + id[:8] + "-"
 	backend, site, network := prefix+"xray", prefix+"site", prefix+"xhttp"
@@ -161,8 +130,9 @@ func TestXHTTPDeploymentHealth(t *testing.T) {
 	}
 	const release = "release.1234abcd"
 	write("current", []byte(release+" 19\n"))
-	write("controls/index.html", []byte("control"))
-	write("controls/cdn-cgi/trace", []byte("warp=on\n"))
+	write("controls/index.html", []byte("198.51.100.11\n"))
+	write("controls/library/test/success.html", []byte("<html><body>Success</body></html>"))
+	write("controls/cdn-cgi/trace", []byte("warp=on\nip=192.0.2.14\n"))
 	k := xray.Generate()
 	config := siteConfig(domain, k.Short)
 	config = config[:strings.Index(config, "    tls {")] + "    tls /fixture/site.pem /fixture/site.key\n" + config[strings.Index(config, "    @xhttp "):]
@@ -171,6 +141,7 @@ func TestXHTTPDeploymentHealth(t *testing.T) {
 	config += `
 https://:9443 {
     tls /fixture/site.pem /fixture/site.key
+    respond /generate_204 204
     root * /controls
     file_server
 }
@@ -229,8 +200,15 @@ nsenter(){
 		}
 		cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
 		out, err := cmd.CombinedOutput()
-		if err != nil || string(out) != "XHTTP_HEALTH_"+want+"\n" {
-			t.Fatalf("probe want %q got %q (%v)", want, xhttpProbeResult(string(out)), err)
+		w := xhttpEvidence(string(out))
+		if err != nil || w.Result != want {
+			t.Fatalf("probe want %q got %q (%v)", want, w.Result, err)
+		}
+		if want == "ok" && (w.Passed != 3 || w.Tested != 3 || w.TraceIP != "192.0.2.14" || w.ExternalIP != "198.51.100.11") {
+			t.Fatal("missing full probe evidence")
+		}
+		if want == "partial" && (w.Passed != 1 || w.Tested != 3 || w.TraceIP != "192.0.2.14" || w.ExternalIP != "") {
+			t.Fatal("wrong partial availability result")
 		}
 		if docker("ps", "-aq", "--filter", "label=io.cuchi.xhttp-health="+id) != "" {
 			t.Fatal("probe container leaked")
@@ -241,11 +219,14 @@ nsenter(){
 	probe("19", domain, "ok")
 	write("controls/cdn-cgi/trace", []byte("warp=off\n"))
 	probe("19", domain, "off")
-	write("controls/cdn-cgi/trace", []byte("warp=plus\n"))
+	write("controls/cdn-cgi/trace", []byte("warp=plus\nip=192.0.2.14\n"))
 	if err = os.Remove(filepath.Join(root, "controls/index.html")); err != nil {
 		t.Fatal(err)
 	}
-	probe("19", domain, "data")
+	if err = os.Remove(filepath.Join(root, "controls/library/test/success.html")); err != nil {
+		t.Fatal(err)
+	}
+	probe("19", domain, "partial")
 	checkXrayStats(t, backend, "")
 	for name, cid := range map[string]string{backend: serverID, site: siteID} {
 		if docker("inspect", "-f", "{{if .State.Running}}{{.Id}}{{end}}", name) != cid {

@@ -357,6 +357,7 @@ function hostHistory(server,stamp){
 }
 const warpResults={
  ok:'Выход подтверждён',
+ partial:'Часть сайтов недоступна',
  data:'Не удалось подтвердить выход',
  off:'Контрольный запрос прошёл без WARP',
  configuration:'Не удалось выполнить проверку с текущими настройками',
@@ -367,6 +368,17 @@ const warpResults={
 function warpStatus(protocol,check){
  const service=protocol==='awg'?'AmneziaWG':'Xray';
  const line=node('span','warp-status',`WARP · ${service} · `);
+ if(check?.protocol===protocol&&reconnectingWarp(check)){
+  line.append(warpSteps[check.reconnect_state]);
+  return line;
+ }
+ if(check?.protocol===protocol&&check.reconnect_state==='failed'&&!(Date.parse(check.checked_at)>=Date.parse(check.reconnect_at))){
+  line.classList.add('host-warning');
+  line.append(warpSteps.failed);
+  if(check.reconnect_error)line.append(' · '+(warpResults[check.reconnect_error]||'Проверьте сервер'));
+  if(check.reconnect_at)line.append(' · '+dateLabel(check.reconnect_at));
+  return line;
+ }
  if(check?.protocol!==protocol||!check.checked_at){
   line.append('Проверок пока нет');
   return line;
@@ -375,7 +387,10 @@ function warpStatus(protocol,check){
  let label=warpResults[check.result]||'Нет результата проверки';
  if(stale)label='Нет свежей проверки';
  else if(check.incident_id&&check.result==='ok')label='Проверка прошла, ждём повторного подтверждения';
- if(stale||check.incident_id||(check.result&&check.result!=='ok'&&check.result!=='skipped'))line.classList.add('host-warning');
+ if(!stale&&check.tested>0&&['ok','partial'].includes(check.result)){
+  label+=` · Внешние проверки ${check.passed??0} из ${check.tested}`;
+ }
+ if(stale||check.incident_id||check.reconnect_state==='failed'||(check.result&&check.result!=='ok'&&check.result!=='skipped'))line.classList.add('host-warning');
  const when=node('time','',dateLabel(check.checked_at));
  when.dateTime=check.checked_at;
  line.append(label+' · ',when);

@@ -98,6 +98,8 @@ Migration cleanup failures caused by SSH connection failure/timeout on a non-def
 
 ## Per-server WARP egress
 
+Migration 028 stores per-route measurements, a bounded public exit history and durable reconnect state. The leader claims a request once under a revision fence. A stale running request moves to verification after two minutes so a worker crash cannot replay a restart. Automatic retries use persisted timestamps and a lock until two successful samples. Only administrators receive the history or can enqueue manual requests. See [reconnecting WARP](warp-egress.md#reconnecting-warp).
+
 Migration 027 records the expected AWG route for each synthetic probe and stores XHTTP WARP results separately from host checks. The worker binds results to the applied revision and domain, rechecks maintenance and active routing before saving, and keeps one incident per route. The XHTTP client reads the unlabelled technical identity locally on the VPS and verifies the live exit via the Caddy network namespace. A mode change to direct retires the XHTTP probe state. See [health and notifications](health-notifications.md#verifying-warp).
 
 Migration 026 extends the shared per-server registration to XHTTP. Separate desired and applied modes are tied to the Xray revision. A first-attempt token prevents a stale rollback result from undoing a later switch. The server config has a userspace WireGuard outbound and a deny outbound. DNS stays on the tunnel and the release probe checks the WARP trace before committing. See [egress behavior and rollback](warp-egress.md).

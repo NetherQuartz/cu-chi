@@ -21,7 +21,11 @@ cleanup() {
             remaining=$(docker_local ps -aq --no-trunc --filter "id=$cid") && [[ -z $remaining ]] || result=management
         fi
     fi
-    printf 'XHTTP_HEALTH_%s\n' "$result"
+    if [[ $result == report ]]; then
+        printf '%s\n' "$report"
+    else
+        printf 'XHTTP_HEALTH_%s\n' "$result"
+    fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
@@ -105,23 +109,14 @@ for _ in {1..25}; do
     sleep 0.2
 done
 $ready || finish management
-proxy=(nsenter -n -t "$pid" curl -q --noproxy '' --socks5-hostname 127.0.0.1:1080
-       --proto '=https' --silent --fail --max-time 8 --connect-timeout 5 --write-out $'\n%{http_code}')
-check() {
-    local trace mode code
-    trace=$("${proxy[@]}" --max-filesize 4096 https://1.1.1.1/cdn-cgi/trace) || return 1
-    [[ ${trace##*$'\n'} == 200 ]] || return 1
-    mode=$(grep '^warp=' <<<"$trace") || return 1
-    case "$mode" in
-        warp=off) result=off; return 0 ;;
-        warp=on|warp=plus) ;;
-        *) return 1 ;;
-    esac
-    code=$("${proxy[@]}" --max-filesize 131072 -o /dev/null https://example.org/) || return 1
-    [[ $code == $'\n200' ]] || return 1
-    result=ok
+warp_fetch() {
+    nsenter -n -t "$pid" curl -q --noproxy '' --socks5-hostname 127.0.0.1:1080 \
+        --proto '=https' --silent --fail --max-time 8 --connect-timeout 5 --max-filesize 4096 \
+        --write-out '\n%{http_code}' "$1"
 }
-check || result=data
+# WARP_CONTROLS
+report=$(warp_controls) || finish management
 # A failed or killed local client is not evidence that the tunnel is down.
 state=$(docker_local container inspect -f '{{.State.Running}} {{.State.Pid}}' "$cid") || finish management
 [[ $state == "true $pid" ]] || finish management
+result=report

@@ -1,6 +1,7 @@
 package httpapp
 
 import (
+	"errors"
 	"github.com/NetherQuartz/cu-chi/internal/store"
 	"net/http"
 )
@@ -13,6 +14,35 @@ func (a *App) healthRoutes(mux *http.ServeMux) {
 			return
 		}
 		jsonResponse(w, 200, v)
+	}))
+	mux.HandleFunc("POST /api/admin/servers/{id}/warp/reconnect", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
+		id := r.PathValue("id")
+		if !uuidRE.MatchString(id) {
+			apiError(w, 404, "Сервер не найден")
+			return
+		}
+		var body struct {
+			Protocol string `json:"protocol"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Protocol != "awg" && body.Protocol != "xhttp" {
+			apiError(w, 400, "Неизвестный протокол")
+			return
+		}
+		err := a.db.RequestWarpReconnect(r.Context(), s.User, id, body.Protocol)
+		if errors.Is(err, store.ErrWarpCooldown) {
+			apiError(w, 429, "Подождите минуту и дождитесь завершения предыдущей проверки WARP.")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			apiError(w, 409, "Проверьте режим WARP, обслуживание и текущие задания сервера.")
+			return
+		}
+		if !a.vpnError(w, err) {
+			jsonResponse(w, 202, map[string]string{"status": "queued"})
+		}
 	}))
 	mux.HandleFunc("POST /api/admin/servers/{id}/maintenance", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		id := r.PathValue("id")

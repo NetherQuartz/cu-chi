@@ -142,6 +142,7 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 		`INSERT INTO archived_xray_devices(device_id,server_id)
     SELECT d.device_id,n.server_id FROM xray_devices d JOIN xray_nodes n ON n.server_id=$1
     WHERE d.desired AND n.applied>=d.revision`,
+		"DELETE FROM warp_watch WHERE server_id=$1",
 		"DELETE FROM xray_nodes WHERE server_id=$1",
 		"UPDATE notifications SET expires_at=LEAST(expires_at,now()) WHERE server_id=$1",
 	} {
