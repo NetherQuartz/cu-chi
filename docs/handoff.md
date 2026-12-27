@@ -493,4 +493,10 @@ A disposable PostgreSQL 17 database initialized by the previous portal with synt
 
 The owner updated the NAS from `181df16`. Readiness returned 200 and all five changed web assets matched `f97a8cd`. Live service-specific results were visible. AWG passed all three controls on two checks. A single XHTTP check had a positive WARP trace with zero controls passing. The scheduled repeat 36 seconds later and the following regular check passed all three. No new incident notice, reconnect or change to the recorded IP history was observed. This does not isolate a cause. Both hosts answered SSH and showed traffic. The gateway still reported XHTTP applied. No live changes were made during verification.
 
-The next natural sustained outage can validate the bounded automatic retries and administrator-only Web Push receipt on physical devices. NAS backup metadata was not inspected.
+NAS backup metadata was not inspected.
+
+## 2026-12-28 XHTTP retry observed in production
+
+On `f97a8cd` a sustained XHTTP outage produced one failed verification notice and one recovery notice in the administrator inbox. The second automatic reconnect restored the tested exit. At the final failed measurement Cloudflare trace was unavailable and all three controls failed. The first 3/3 result followed 14 seconds later, the next one confirmed recovery and the next routine sample also passed. AWS recorded a different address from its prior successful measurement while the Cloudflare trace address was unchanged. These observations cannot establish blocking, resource exhaustion or the original cause. The managed site and SSH were available during diagnostics.
+
+The independent VM health log included one DNS failure followed by three successful checks. Read-only tests bound to its Xray uplink confirmed WARP, all three HTTPS controls and two complete downloads matching a public reference file. The portal showed fresh gateway activity after rebuilding the Xray counter baseline. No operator restart, profile or routing change was needed. End-device experience and physical push receipt remain unverified. If this recurs, distinguish tunnel DNS failure from failures reaching numerical destinations and preserve the gateway's fail-closed routing.
