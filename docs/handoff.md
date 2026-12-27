@@ -520,3 +520,11 @@ A disposable PostgreSQL 17 database initialized by `f97a8cd` and a restored copy
 ## 2026-12-28 Portal update and pre-deployment checks
 
 The owner updated the NAS. Readiness returned 200 and all three changed assets matched release `87e2bdb`. Both active WARP routes passed three DNS and three external controls. A separate read-only gateway test bound to the XHTTP uplink confirmed both Cloudflare traces, all three resolvers, numerical HTTPS and all three hostname controls. Forwarding remained restricted to the active uplink. Additional temporary PostgreSQL tests confirmed that same-route reapplication preserves the AWG profile, Xray subscription and VLESS link, and local WireGuard configuration. No live reapplication performed during preflight. The next steps in order are XHTTP reapply, default AWG reapply, then reapply the same Xray gateway, verifying each before continuing.
+
+## 2026-12-28 WARP rollout verified
+
+Applied release `87e2bdb` to the published XHTTP server, then the primary AWG server, then the gateway VM on its existing XHTTP uplink. Both WARP paths passed all nine checks on the initial and next scheduled samples. NAS checks confirmed SSH, the AWG interface and the Xray site over HTTPS. The gateway passed independent uplink-bound DNS, numeric HTTPS, both WARP traces and all three external HTTPS checks after each step.
+
+The running VM uses the pinned release image. Its health check passed, the LAN WireGuard public keys matched, and a fresh router handshake and forwarded traffic in both directions were observed. Forwarding remains restricted to the active uplink with an unreachable fallback. Portal device ownership, AWG download references and versions, Xray subscription presence and the standby gateway profile version were unchanged. No profiles were reissued. Existing AWG and router imports retain their own DNS settings. See [DNS rollout](warp-egress.md#dns-rollout) to opt into Google DNS on those clients.
+
+Individual client applications and live failure recovery were not tested. If an outage recurs, inspect the saved per-route check history before a manual reconnect.
