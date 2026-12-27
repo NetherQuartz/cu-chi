@@ -53,3 +53,21 @@ The worker requires two failed tunnel checks before an automatic attempt. A fail
 The worker checks the applied revision, deployment lock, mounted configuration and image ownership before acting. Maintenance, a queued deployment or a change of mode can cancel a pending request. A rejected SSH key or invalid configuration needs administrator attention. The server card displays the next pre-retry check and the most recent failed controls. The original outage and recovery notices remain associated with the same incident across retries.
 
 When the protected AWG route and WireGuard peer are healthy, the worker changes the WARP socket port without rewriting the forwarding rules. With no handshake or a handshake at least three minutes old it also resets the WARP peer. Structural faults such as a missing interface, deny route or forwarding rule use the installed protected route installer. The worker verifies the resulting policy and then tests connectivity. XHTTP restarts the Xray backend which owns the WireGuard session. Caddy stays up. Existing connections may drop briefly. The worker keeps the WARP policy and client profiles intact, with no automatic fallback to direct. If recovery fails, inspect the server's probe and SSH status before retrying. Do not induce an outage on a family server.
+
+## Diagnosing correlated check failures
+
+In `f97a8cd` the three HTTPS controls share one DNS address. The AWG probe queries `1.1.1.1` explicitly. XHTTP uses that address for both Xray routing and WireGuard name resolution. The numeric Cloudflare trace skips DNS but uses the same address. Losing that route can therefore fail every control. The portal also currently combines DNS, connect, TLS and HTTP failures. A positive trace and zero passing controls can occur during a DNS outage. An unavailable trace cannot establish that WARP is off. Reconnecting XHTTP interrupts established sessions because the worker restarts the Xray container.
+
+### Isolated experiments, 2026-12-28
+
+These were temporary Go test overlays with locally emulated destinations. No production settings changed.
+
+- In `TestWarpCheckAWGClient`, drop DNS traffic to the primary resolver inside the fixture. The three controls fail and trace still passes. Then drop the entire address. Trace fails too. A separate HTTPS request with a pinned address and normal certificate verification succeeds through the tunnel in both cases.
+- In `TestXHTTPWarpPackets` with Xray v26.11.9, give two local resolvers distinct addresses and silently drop packets to the first one on the peer. Use fresh hostnames for each measurement. Adding [Cloudflare's second resolver](https://developers.cloudflare.com/1.1.1.1/ip-addresses/) to both lists alone took about nine seconds, exceeding the eight-second probe deadline. Parallel routing DNS alone with both lists took about five seconds.
+- With both lists set to `1.1.1.1` and `1.0.0.1`, `dns.enableParallelQuery=true` and `targetStrategy=ForceIPv4` on the WireGuard outbound, lookups succeeded promptly in both resolver orders. Dropping both resolvers failed a fresh hostname while an independent numeric destination remained reachable through the tunnel. Private destinations and traffic after peer loss stayed blocked. Both DNS servers share a provider. This experiment covers server-resolved domains and cannot restore a lost transport.
+
+### Next diagnostic changes
+
+1. Probe each resolver and an independent numeric destination with verified TLS through the same protected route. Keep explicit `warp=off` distinct from a timeout. Capture bounded DNS, connect, TLS and HTTP outcomes before recovery, plus handshake age, transfer deltas and UDP drops where available. Do not retain response bodies or client activity.
+2. Avoid restarting Xray for isolated DNS failures or service rejections when independent protected traffic still works. Continue alerting administrators, preserve fail-closed routing and keep bounded recovery for confirmed transport failures.
+3. Before deploying a DNS change, add permanent packet tests and update the strict validator in `warp_reconnect.sh` to recognize both the existing and new generated configurations. Exercise deployment, reconnect and rollback on a disposable server first.
