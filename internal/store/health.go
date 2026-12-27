@@ -26,9 +26,9 @@ func (s *Store) NextProbe(ctx context.Context) (string, error) {
 	var id string
 	err := s.Pool.QueryRow(ctx, `SELECT s.id::text FROM servers s LEFT JOIN health_state h ON h.server_id=s.id WHERE s.deleted_at IS NULL AND `+monitorActive+` AND s.applied_generation>0 AND s.desired_generation=s.applied_generation
  AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
- AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes'
+ AND (h.attempted_at IS NULL OR h.attempted_at<now()-CASE WHEN s.applied_egress_mode='warp' THEN interval '2 minutes' ELSE interval '5 minutes' END
       OR EXISTS(SELECT 1 FROM warp_watch w WHERE w.server_id=s.id AND w.protocol='awg'
-        AND w.revision=s.applied_generation AND w.next_check<=now() AND s.applied_egress_mode='warp')
+        AND (w.revision<>s.applied_generation OR w.next_check<=now()) AND s.applied_egress_mode='warp')
       OR h.warp_checked IS DISTINCT FROM (s.applied_egress_mode='warp')) ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
 	return id, err
 }
@@ -210,7 +210,7 @@ func (s *Store) Maintenance(ctx context.Context, u User, id string, minutes int)
 	if _, err = tx.Exec(ctx, `UPDATE xray_warp_health SET failures=0,successes=0 WHERE server_id=$1`, id); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE warp_watch SET bad_count=0,next_check=NULL,state=CASE WHEN state IN ('queued','verifying') THEN 'cancelled' ELSE state END WHERE server_id=$1`, id); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE warp_watch SET bad_count=0,next_check=NULL,retry_at=NULL,state=CASE WHEN state IN ('queued','verifying') THEN 'cancelled' ELSE state END WHERE server_id=$1`, id); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE monitor_state SET failures=0, recoveries=0, failed_since=NULL WHERE server_id=$1`, id); err != nil {

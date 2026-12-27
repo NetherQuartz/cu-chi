@@ -93,6 +93,10 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 }
 .warp-addresses dd{margin:0;font-weight:550;overflow-wrap:anywhere}
 .warp-attempt{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.warp-controls{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0;list-style:none;font-size:13px;margin:0 0 8px}
+.warp-last-failure{margin-top:10px;line-height:1.55}
+.warp-last-failure .warp-controls,.warp-tools .small+.warp-controls{margin-top:4px}
+.warp-retry,.warp-last-failure time{font-variant-numeric:tabular-nums}
 .egress-control .button{white-space:normal;max-width:100%}
 .egress-control .button:disabled{cursor:not-allowed}
 #egress-dialog,#warp-history-dialog{overflow-wrap:anywhere}

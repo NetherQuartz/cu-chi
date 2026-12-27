@@ -64,7 +64,7 @@ function noticeMessage(n){
  if(!adminView())return;
  if(n.kind==='warp_reconnect_failed'||n.kind==='warp_offline'&&n.operation==='warp_xhttp_failed'||n.kind==='outage'&&n.operation==='warp_awg_failed'){
   const service=n.operation?.startsWith('warp_awg')?'AmneziaWG':'Xray';
-  return [service+' · Не удалось восстановить WARP','После переподключения выход не подтверждён. Проверьте результаты в карточке сервера.'];
+  return [service+' · Попытка восстановления WARP не удалась','Выход через WARP пока не подтверждён. Результаты проверок и статус автоповторов — в карточке сервера.'];
  }
  if(n.kind==='warp_offline'){
   if(n.operation==='warp_xhttp_off')return ['Xray · Запрос прошёл без WARP','По ответу Cloudflare контрольный запрос XHTTP прошёл без WARP. Проверьте режим выхода на сервере.'];

@@ -2,6 +2,7 @@ package deployer
 
 import (
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestWarpEvidence(t *testing.T) {
 		"trace=192.0.2.1\naws=203.0.113.1\napple=x\ngoogle=1",
 		"trace=192.0.2.1\naws=203.0.113.1\napple=0\ngoogle=1\nextra",
 	} {
-		if got := warpEvidence(input); got != (WarpCheck{Result: "management"}) {
+		if got := warpEvidence(input); !reflect.DeepEqual(got, WarpCheck{Result: "management"}) {
 			t.Fatal("accepted malformed probe output")
 		}
 	}
@@ -37,6 +38,13 @@ apple=$3
 google=$4
 dns=$5
 fetch_mock() {
+    case "$dns" in
+      probe-fault) return 1;;
+      missing-tool) return 127;;
+      interface-fault) return 45;;
+      offline) return 7;;
+      aws-fault) if [ "$1" = https://checkip.amazonaws.com/ ]; then return 77; fi;;
+    esac
     case "$1" in
       https://1.1.1.1/cdn-cgi/trace) printf '%s' "$trace";;
       https://checkip.amazonaws.com/) printf '%s' "$aws";;
@@ -56,13 +64,13 @@ nsenter() {
 }
 warp_fetch() {` + fetch + "printf '%s\\n' \"$report\""
 	awg := controls + `
-amneziawg-go(){ :; }
+amneziawg-go(){ exec sleep 30; }
 awg(){ [ "$*" = "setconf probe0 /config/probe.conf" ]; }
 sleep(){ :; }
 iptables(){ printf '%s\n' "$*" >>"$rules"; }
 ip(){ printf '%s\n' "$*" >>"$rules"; }
 dig() {
-    [ "$dns" = up ] || return 1
+    case "$dns" in down) return 9;; dig-fault) return 10;; esac
     case "$*" in "-4 -b 10.66.255.254 @1.1.1.1 "*) printf 'alias.test.\n192.0.2.8\n';; *) return 1;; esac
 }
 curl() {
@@ -86,17 +94,19 @@ rules=$6
 		t.Run(adapter.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				trace, aws, apple, google, dns, result, ip string
-				passed                                     int
+				controls                                   string
 			}{
-				{trace, aws, apple, google, "up", "ok", "198.51.100.11", 3},
-				{"warp=plus\nip=192.0.2.14\n200", "", apple, google, "up", "ok", "", 2},
-				{trace, aws, "503", "error\n204", "up", "partial", "198.51.100.11", 1},
-				{trace, "private\n200", "other\n200", "\n200", "up", "partial", "", 0},
-				{trace, aws, apple, google, "down", "partial", "", 0},
-				{"warp=off\nip=192.0.2.14\n200", aws, apple, google, "up", "off", "", 3},
-				{"", aws, apple, google, "up", "data", "198.51.100.11", 3},
-				{"warp=on\nip=192.0.2.14\n302", "", "", "", "up", "data", "", 0},
-				{"warp=on\nwarp=off\nip=192.0.2.14\n200", aws, apple, google, "up", "data", "198.51.100.11", 3},
+				{trace, aws, apple, google, "up", "ok", "198.51.100.11", "google apple aws"},
+				{"warp=plus\nip=192.0.2.14\n200", "", apple, google, "up", "ok", "", "google apple"},
+				{trace, aws, "503", "error\n204", "up", "partial", "198.51.100.11", "aws"},
+				{trace, "private\n200", "other\n200", "\n200", "up", "partial", "", ""},
+				{trace, aws, apple, google, "down", "partial", "", ""},
+				{trace, aws, apple, google, "offline", "data", "", ""},
+				{"warp=off\nip=192.0.2.14\n200", aws, apple, google, "up", "off", "", "google apple aws"},
+				{"warp=off\nip=192.0.2.14\n200", "", apple, "", "up", "off", "", "apple"},
+				{"", aws, apple, google, "up", "data", "198.51.100.11", "google apple aws"},
+				{"warp=on\nip=192.0.2.14\n302", "", "", "", "up", "data", "", ""},
+				{"warp=on\nwarp=off\nip=192.0.2.14\n200", aws, apple, google, "up", "data", "198.51.100.11", "google apple aws"},
 			} {
 				if adapter.name == "xhttp" && tc.dns == "down" {
 					continue
@@ -104,11 +114,21 @@ rules=$6
 				cmd := exec.Command("bash", "-c", adapter.script, "--", tc.trace, tc.aws, tc.apple, tc.google, tc.dns, t.TempDir()+"/rules")
 				out, err := cmd.CombinedOutput()
 				w := warpEvidence(string(out))
-				if err != nil || strings.Contains(string(out), "private") || w.Result != tc.result || w.Tested != 3 || w.Passed != tc.passed || w.ExternalIP != tc.ip {
-					t.Fatalf("want %s with %d passing, got %+v (%v)", tc.result, tc.passed, w, err)
+				if err != nil || strings.Contains(string(out), "private") || w.Result != tc.result || w.Tested != 3 || w.Controls == nil || w.Passed != len(w.Controls) || strings.Join(w.Controls, " ") != tc.controls || w.ExternalIP != tc.ip {
+					t.Fatalf("want %s with %q passing, got %+v (%v)", tc.result, tc.controls, w, err)
 				}
 				if (w.Result == "ok" || w.Result == "partial") != (w.TraceIP == "192.0.2.14") {
 					t.Fatal("unexpected WARP address")
+				}
+			}
+			for _, fault := range []string{"probe-fault", "interface-fault", "missing-tool", "aws-fault", "dig-fault"} {
+				if adapter.name == "xhttp" && fault == "dig-fault" {
+					continue
+				}
+				cmd := exec.Command("bash", "-c", adapter.script, "--", trace, aws, apple, google, fault, t.TempDir()+"/rules")
+				out, err := cmd.Output()
+				if w := warpEvidence(string(out)); err == nil || !reflect.DeepEqual(w, WarpCheck{Result: "management"}) {
+					t.Fatalf("%s produced probe evidence %+v (%v)", fault, w, err)
 				}
 			}
 		})

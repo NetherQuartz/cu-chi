@@ -7,4 +7,7 @@ type WarpCheck struct {
 	ExternalIP string
 	Passed     int
 	Tested     int
+	// Controls lists successful checks in stable order (google, apple, aws).
+	// WARP itself is confirmed only by the trace, even if all controls pass.
+	Controls []string
 }

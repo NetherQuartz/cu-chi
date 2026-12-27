@@ -16,24 +16,39 @@ type WarpExit struct {
 	ExternalIP string    `json:"external_ip"`
 }
 
+type WarpFailure struct {
+	At       time.Time `json:"checked_at"`
+	Result   string    `json:"result"`
+	Passed   int       `json:"passed"`
+	Tested   int       `json:"tested"`
+	Controls []string  `json:"controls"`
+}
+
 type WarpRecovery struct {
-	ReconnectError string     `json:"reconnect_error"`
-	Passed         int        `json:"passed"`
-	Tested         int        `json:"tested"`
-	TraceIP        string     `json:"trace_ip"`
-	ExternalIP     string     `json:"external_ip"`
-	State          string     `json:"reconnect_state"`
-	ReconnectAt    *time.Time `json:"reconnect_at"`
-	Attempts       int        `json:"attempts"`
-	Automatic      bool       `json:"automatic"`
-	NextAllowedAt  *time.Time `json:"next_allowed_at"`
-	History        []WarpExit `json:"ip_history"`
+	Controls       []string     `json:"controls"`
+	RetryAt        *time.Time   `json:"retry_at"`
+	RetryLimited   bool         `json:"retry_limited"`
+	AutoAttempts   int          `json:"auto_attempts"`
+	LastFailure    *WarpFailure `json:"last_failure"`
+	ReconnectError string       `json:"reconnect_error"`
+	Passed         int          `json:"passed"`
+	Tested         int          `json:"tested"`
+	TraceIP        string       `json:"trace_ip"`
+	ExternalIP     string       `json:"external_ip"`
+	State          string       `json:"reconnect_state"`
+	ReconnectAt    *time.Time   `json:"reconnect_at"`
+	Attempts       int          `json:"attempts"`
+	Automatic      bool         `json:"automatic"`
+	NextAllowedAt  *time.Time   `json:"next_allowed_at"`
+	History        []WarpExit   `json:"ip_history"`
 }
 
 // Only the admin view joins this projection. An address is a snapshot seen by
 // one service, never a promise that all destinations observe the same exit.
 const warpProjection = `CASE WHEN $2 AND w.server_id IS NOT NULL THEN jsonb_build_object(
  'checked_at',w.checked_at,'result',w.result,'passed',w.passed,'tested',w.tested,
+ 'controls',w.controls,'last_failure',w.last_failure,'auto_attempts',w.auto_attempts,'retry_at',w.retry_at,
+ 'retry_limited',w.retry_at IS NOT NULL AND COALESCE(w.auto_starts[6]>now()-interval '1 hour',false),
  'trace_ip',host(w.trace_ip),'external_ip',host(w.external_ip),
  'reconnect_state',w.state,'reconnect_error',w.reconnect_error,'reconnect_at',w.requested_at,'attempts',w.attempts,'automatic',w.automatic,
  'next_allowed_at',CASE WHEN w.started_at>now()-interval '1 minute' THEN w.started_at+interval '1 minute' END,
@@ -69,12 +84,110 @@ func saveExit(ctx context.Context, tx pgx.Tx, id, protocol string, at time.Time,
 	return err
 }
 
+// Check the very same deadlines when scheduling a probe and when claiming
+// its action. The last six automatic starts bound the rate across recoveries.
+// Manual starts delay automation by at least a minute but do not use its budget.
+const warpAutoAfter = `GREATEST(
+ w.started_at + interval '1 minute', w.auto_starts[6] + interval '1 hour',
+ w.last_auto + CASE w.auto_attempts
+   WHEN 0 THEN interval '0 seconds'
+   WHEN 1 THEN interval '1 minute'
+   WHEN 2 THEN interval '3 minutes'
+   WHEN 3 THEN interval '15 minutes'
+   ELSE interval '1 hour' END)`
+
+type warpObservation struct {
+	at                time.Time
+	revision          int64
+	previous          *time.Time
+	notBefore         *time.Time
+	state, reason     string
+	automatic, locked bool
+	bad, autoAttempts int
+}
+
+type warpPlan struct {
+	schedule           bool
+	nextCheck, retryAt *time.Time
+}
+
+// A timer can request a probe, never a restart. Count only complete probes
+// since the most recent attempt. Don't disturb working sessions if an exit
+// heals during the wait or just one of the external services is unavailable.
+func (w *warpObservation) observe(rev int64, c egress.WarpCheck, successes int) (plan warpPlan) {
+	if w.revision != rev {
+		w.bad, w.state, w.reason = 0, "", ""
+	}
+	if w.previous == nil || w.at.Sub(*w.previous) > 5*time.Minute {
+		w.bad = 0
+	}
+	strong := c.Tested == 3 && (c.Result == "off" || (c.Passed < 2 && (c.Result == "partial" || c.Result == "data")))
+	if strong {
+		w.bad++
+	} else {
+		w.bad = 0
+	}
+	if w.state == "queued" && w.automatic && !strong {
+		w.state = "cancelled"
+	}
+	if c.Result == "ok" {
+		if w.state == "verifying" || w.state == "failed" {
+			w.state = "recovered"
+		}
+		if successes >= 2 {
+			w.locked = false
+			w.autoAttempts = 0
+		}
+	} else if w.state == "verifying" && c.Result != "skipped" {
+		w.state = "failed"
+		w.reason = c.Result
+	} else if w.state == "recovered" && w.locked && strong {
+		w.state = "failed"
+		w.reason = c.Result
+	}
+
+	if w.state == "running" || w.state == "queued" {
+		return plan
+	}
+	short := w.at.Add(30 * time.Second)
+	if w.state == "verifying" || (c.Result == "ok" && w.locked && successes < 2) {
+		plan.nextCheck = &short
+	}
+	if !strong {
+		return plan
+	}
+	if w.bad == 1 {
+		plan.nextCheck = &short
+	}
+	// Pin and configuration failures need attention. A temporary SSH error
+	// is different: two new complete probes also prove SSH is working again.
+	if w.state == "failed" && (w.reason == "host_key_mismatch" || w.reason == "configuration") {
+		return plan
+	}
+	if w.notBefore != nil && w.at.Before(*w.notBefore) {
+		when := *w.notBefore
+		if w.bad == 1 && when.Before(short) {
+			when = short
+		}
+		plan.retryAt = &when
+		// During long pauses the normal probes continue, so spontaneous
+		// recovery is visible even while automatic attempts are limited.
+		if w.bad > 1 || w.locked {
+			plan.nextCheck = &when
+		}
+	} else if w.bad >= 2 {
+		plan.schedule = true
+	} else if w.locked {
+		plan.retryAt = &short
+	}
+	return plan
+}
+
 // Save the evidence and schedule work in the same transaction as the tunnel
 // probe. Administrative errors and missing samples must never restart traffic.
 func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int64, at time.Time, c egress.WarpCheck, successes int) (bool, error) {
 	if c.Tested != 3 || c.Passed < 0 || c.Passed > 3 {
-		c.Tested = 0
-		c.Passed = 0
+		c.Tested, c.Passed, c.Controls = 0, 0, nil
 	}
 	trace, external := publicExit(c.TraceIP), publicExit(c.ExternalIP)
 	if c.Result == "off" || c.Tested == 0 {
@@ -83,72 +196,39 @@ func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int6
 	if _, err := tx.Exec(ctx, `INSERT INTO warp_watch(server_id,protocol,revision) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, id, protocol, rev); err != nil {
 		return false, err
 	}
-	var oldRev int64
-	var state string
-	var locked, autoAllowed, automatic bool
-	var bad int
-	var prev *time.Time
-	err := tx.QueryRow(ctx, `SELECT revision,state,auto_locked,bad_count,checked_at,automatic,
- (previous_auto IS NULL OR previous_auto<=$3::timestamptz-interval '1 hour')
- AND (started_at IS NULL OR started_at<=$3::timestamptz-interval '1 minute')
- FROM warp_watch WHERE server_id=$1 AND protocol=$2 FOR UPDATE`, id, protocol, at).
-		Scan(&oldRev, &state, &locked, &bad, &prev, &automatic, &autoAllowed)
+	w := warpObservation{at: at}
+	err := tx.QueryRow(ctx, `SELECT revision,state,auto_locked,bad_count,checked_at,automatic,auto_attempts,reconnect_error,
+ `+warpAutoAfter+` FROM warp_watch w WHERE server_id=$1 AND protocol=$2 FOR UPDATE`, id, protocol).
+		Scan(&w.revision, &w.state, &w.locked, &w.bad, &w.previous, &w.automatic, &w.autoAttempts, &w.reason, &w.notBefore)
 	if err != nil {
 		return false, err
 	}
-	if prev != nil && !at.After(*prev) {
+	if w.previous != nil && !at.After(*w.previous) {
 		return false, nil
 	}
-	if oldRev != rev {
-		bad = 0
-		state = ""
-	}
-	if prev == nil || at.Sub(*prev) > 15*time.Minute {
-		bad = 0
-	}
-	failed := c.Result == "data" || c.Result == "off" || c.Result == "partial"
-	strong := failed && c.Tested == 3 && (c.Passed < 2 || c.Result == "off")
-	if strong {
-		bad++
-	} else {
-		bad = 0
-	}
-	if c.Result == "ok" {
-		if state == "verifying" || state == "failed" {
-			state = "recovered"
-		}
-		if successes >= 2 {
-			locked = false
-		}
-	} else if state == "verifying" && c.Result != "skipped" {
-		state = "failed"
-	}
-	// A late successful observation also cancels a stale automatic request.
-	if state == "queued" && automatic && !strong {
-		state = "cancelled"
-	}
-	schedule := bad >= 2 && !locked && autoAllowed && state != "running" && state != "queued"
-	var due *time.Time
-	if strong && bad == 1 || c.Result == "ok" && locked && successes < 2 || state == "verifying" {
-		next := at.Add(time.Minute)
-		due = &next
+	plan := w.observe(rev, c, successes)
+	if w.state != "failed" {
+		w.reason = ""
 	}
 	_, err = tx.Exec(ctx, `UPDATE warp_watch SET revision=$3,checked_at=$4,result=$5,passed=$6,tested=$7,
  trace_ip=NULLIF($8,'')::inet,external_ip=NULLIF($9,'')::inet,auto_locked=$10,bad_count=LEAST($11,1000),
- next_check=$12,reconnect_error=CASE WHEN $13='failed' AND state='verifying' THEN $5
- WHEN $13='failed' THEN reconnect_error ELSE '' END,state=$13
- WHERE server_id=$1 AND protocol=$2`, id, protocol, rev, at, c.Result, c.Passed, c.Tested, trace, external, locked, bad, due, state)
+ next_check=$12,state=$13,reconnect_error=$14,retry_at=$15,auto_attempts=$16,controls=$17,
+ last_failure=CASE WHEN $7::smallint=3 AND $5 IN ('off','partial','data') THEN
+ jsonb_build_object('checked_at',$4::timestamptz,'result',$5::text,'passed',$6::smallint,'tested',$7::smallint,'controls',$17::text[])
+ ELSE last_failure END
+ WHERE server_id=$1 AND protocol=$2`, id, protocol, rev, at, c.Result, c.Passed, c.Tested, trace, external, w.locked, w.bad,
+		plan.nextCheck, w.state, w.reason, plan.retryAt, w.autoAttempts, c.Controls)
 	if err != nil {
 		return false, err
 	}
 	if err = saveExit(ctx, tx, id, protocol, at, trace, external); err != nil {
 		return false, err
 	}
-	if schedule {
+	if plan.schedule {
 		_, err = tx.Exec(ctx, `UPDATE warp_watch SET request_id=gen_random_uuid(),requested_at=$3,automatic=true,
  state='queued',reconnect_error='',next_check=NULL WHERE server_id=$1 AND protocol=$2`, id, protocol, at)
 	}
-	return state == "failed" && !schedule, err
+	return w.state == "failed" && !plan.schedule, err
 }
 
 var ErrWarpCooldown = errors.New("warp reconnect temporarily unavailable")
@@ -205,7 +285,7 @@ func (s *Store) RequestWarpReconnect(ctx context.Context, u User, id, protocol s
 		return ErrWarpCooldown
 	}
 	_, err = tx.Exec(ctx, `UPDATE warp_watch SET request_id=gen_random_uuid(),requested_at=now(),automatic=false,state='queued',reconnect_error='',
- next_check=NULL WHERE server_id=$1 AND protocol=$2`, id, protocol)
+ next_check=NULL,retry_at=NULL WHERE server_id=$1 AND protocol=$2`, id, protocol)
 	if err != nil {
 		return err
 	}
@@ -225,15 +305,19 @@ func (s *Store) ClaimWarpReconnect(ctx context.Context) (req WarpRequest, err er
 	err = s.Pool.QueryRow(ctx, `WITH candidate AS (
  SELECT w.server_id,w.protocol,w.request_id,w.revision,
  (`+canReconnect+`) AND w.requested_at >now()-interval '10 minutes'
- AND (NOT w.automatic OR (w.bad_count>=2 AND NOT w.auto_locked
-      AND (w.previous_auto IS NULL OR w.previous_auto<=now()-interval '1 hour'))) AS valid
+ AND (NOT w.automatic OR (w.bad_count>=2 AND w.tested=3
+      AND w.checked_at>now()-interval '90 seconds'
+      AND (w.result='off' OR (w.result IN ('data','partial') AND w.passed<2))
+      AND COALESCE((`+warpAutoAfter+`)<=now(),true))) AS valid
  FROM warp_watch w JOIN servers s ON s.id=w.server_id LEFT JOIN xray_nodes x ON x.server_id=s.id
  WHERE w.state='queued' ORDER BY w.requested_at LIMIT 1 FOR UPDATE OF w SKIP LOCKED
  ),claimed AS (
  UPDATE warp_watch w SET state=CASE WHEN c.valid THEN 'running' ELSE 'cancelled' END,
  started_at=CASE WHEN c.valid THEN now() ELSE w.started_at END,
  attempts=CASE WHEN c.valid THEN (CASE WHEN w.auto_locked THEN w.attempts ELSE 0 END)+1 ELSE w.attempts END,
- auto_locked=w.auto_locked OR c.valid,
+ auto_locked=w.auto_locked OR c.valid, bad_count=0, retry_at=NULL,
+ auto_starts=CASE WHEN c.valid AND w.automatic THEN array_prepend(now(),w.auto_starts[1:5]) ELSE w.auto_starts END,
+ auto_attempts=CASE WHEN c.valid AND w.automatic THEN LEAST(w.auto_attempts+1,1000) ELSE w.auto_attempts END,
  previous_auto=CASE WHEN c.valid AND w.automatic THEN w.last_auto ELSE w.previous_auto END,
  last_auto=CASE WHEN c.valid AND w.automatic THEN now() ELSE w.last_auto END
  FROM candidate c WHERE w.request_id=c.request_id AND w.server_id=c.server_id AND w.protocol=c.protocol

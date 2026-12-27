@@ -67,7 +67,7 @@ func TestXrayWarpLifecycleAndPush(t *testing.T) {
 			}
 		}
 	}
-	at := time.Now().Add(-5 * time.Minute)
+	at := time.Now().Add(-2 * time.Minute)
 	save := func(result string) {
 		t.Helper()
 		at = at.Add(time.Second)

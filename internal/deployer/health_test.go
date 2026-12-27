@@ -13,7 +13,7 @@ import (
 // Exercise the real embedded shell with a fake Docker boundary. This catches
 // unintended peer reconciliation, leaked files, lock/generation and cleanup regressions.
 func TestProbeScriptIsolationAndCleanup(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "stale", "foreign", "cleanup_failure"} {
+	for _, scenario := range []string{"success", "failure", "probe_fault", "stale", "foreign", "cleanup_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			id := "11111111-1111-1111-1111-111111111111"
@@ -41,7 +41,7 @@ if [ "$1" = inspect ]; then
  exit 0
 fi
 if [ "$1 $2" = 'exec -i' ]; then cat >/dev/null; exit 0; fi
-if [ "$1" = run ] && [ "$TEST_CASE" = failure ]; then exit 1; fi
+if [ "$1" = run ] && { [ "$TEST_CASE" = failure ] || [ "$TEST_CASE" = probe_fault ]; }; then exit 1; fi
 if [[ "$*" = *' remove' ]] && [ "$TEST_CASE" = cleanup_failure ]; then exit 1; fi
 exit 0
 `
@@ -52,7 +52,7 @@ exit 0
 			script = strings.ReplaceAll(script, "/run/lock/cuchi-awg.lock", filepath.Join(dir, "lock"))
 			var input bytes.Buffer
 			tw := tar.NewWriter(&input)
-			for _, name := range []string{"psk", "probe.conf"} {
+			for _, name := range []string{"psk", "probe.conf", "warp-check.sh"} {
 				data := "ephemeral-test-only"
 				tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(data))})
 				tw.Write([]byte(data))
@@ -64,10 +64,17 @@ exit 0
 			}
 			peer := strings.Repeat("A", 43) + "="
 			cmd := exec.Command("bash", "-c", script, "--", id, generation, peer)
+			if scenario == "probe_fault" {
+				if err := os.MkdirAll(filepath.Join(base, "config"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(base, "config", "egress-mode"), "warp", 0600)
+				cmd.Args = append(cmd.Args, "warp")
+			}
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "TEST_LOG="+filepath.Join(dir, "calls"), "TEST_CASE="+scenario)
 			cmd.Stdin = &input
 			out, err := cmd.CombinedOutput()
-			if scenario == "foreign" || scenario == "cleanup_failure" {
+			if scenario == "foreign" || scenario == "cleanup_failure" || scenario == "probe_fault" {
 				if err == nil {
 					t.Fatal("unsafe success", string(out))
 				}
@@ -86,7 +93,7 @@ exit 0
 					t.Fatal("changed unrelated runtime", forbidden)
 				}
 			}
-			for _, name := range []string{"psk", "probe.conf"} {
+			for _, name := range []string{"psk", "probe.conf", "warp-check.sh"} {
 				if _, err = os.Stat(filepath.Join(base, "health", name)); !os.IsNotExist(err) {
 					t.Fatal("probe secret retained", name)
 				}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +104,8 @@ httpd.serve_forever()
     done
     exit 1`)
 	out := run(append(base, "--rm", "--log-driver", "none", "--name", prefix+"-probe", "--entrypoint", "/bin/sh", image, "/config/warp-check.sh")...)
-	if got := warpEvidence(out); got != (WarpCheck{Result: "ok", Passed: 3, Tested: 3, TraceIP: "192.0.2.14", ExternalIP: "198.51.100.11"}) {
+	want := WarpCheck{Result: "ok", Passed: 3, Tested: 3, TraceIP: "192.0.2.14", ExternalIP: "198.51.100.11", Controls: []string{"google", "apple", "aws"}}
+	if got := warpEvidence(out); !reflect.DeepEqual(got, want) {
 		t.Fatalf("incomplete tunneled controls: %+v", got)
 	}
 }

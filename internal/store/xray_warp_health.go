@@ -37,7 +37,7 @@ func (s *Store) NextXrayWarpProbe(ctx context.Context) (XrayWarpTarget, error) {
 	err := s.Pool.QueryRow(ctx, `SELECT s.id::text,x.domain,x.applied
  FROM servers s JOIN xray_nodes x ON x.server_id=s.id LEFT JOIN xray_warp_health h ON h.server_id=s.id
  WHERE `+xrayWarpActive+` AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
- AND (h.attempted_at IS NULL OR h.attempted_at<now()-interval '5 minutes' OR
+ AND (h.attempted_at IS NULL OR h.revision<>x.applied OR h.attempted_at<now()-interval '2 minutes' OR
  EXISTS(SELECT 1 FROM warp_watch w WHERE w.server_id=s.id AND w.protocol='xhttp' AND w.revision=x.applied AND w.next_check<=now()))
  ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&t.ID, &t.Domain, &t.Revision)
 	return t, err

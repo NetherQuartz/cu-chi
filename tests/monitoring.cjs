@@ -42,10 +42,10 @@ async function run(browser,width,role,colorScheme){
   ['warp_offline','warp_xhttp_off',/Xray · Запрос прошёл без WARP/],
   ['warp_offline','warp_xhttp_check',/Xray · Не удалось проверить WARP/],
   ['warp_offline','warp_xhttp_partial',/Xray · Через WARP доступны не все сайты/],
-  ['warp_offline','warp_xhttp_failed',/Xray · Не удалось восстановить WARP/],
-  ['warp_reconnect_failed','warp_xhttp',/Xray · Не удалось восстановить WARP/],
-  ['warp_reconnect_failed','warp_awg',/AmneziaWG · Не удалось восстановить WARP/],
-  ['outage','warp_awg_failed',/AmneziaWG · Не удалось восстановить WARP/],
+  ['warp_offline','warp_xhttp_failed',/Xray · Попытка восстановления WARP не удалась/],
+  ['warp_reconnect_failed','warp_xhttp',/Xray · Попытка восстановления WARP не удалась/],
+  ['warp_reconnect_failed','warp_awg',/AmneziaWG · Попытка восстановления WARP не удалась/],
+  ['outage','warp_awg_failed',/AmneziaWG · Попытка восстановления WARP не удалась/],
   ['warp_recovered','warp_xhttp',/Xray · Выход через WARP подтверждён/],
   ['outage','warp_awg',/AmneziaWG · Проверка VPN с WARP не прошла/],
   ['recovery','warp_awg',/AmneziaWG · Выход через WARP подтверждён/]
@@ -245,11 +245,18 @@ async function run(browser,width,role,colorScheme){
   const warpDialog=sel('#egress-dialog');
   const confirm=warpDialog.getByRole('button',{name:'Переподключить',exact:true});
   const tools=x.locator('.warp-tools');
+  const checks=tools.locator(':scope > .warp-controls li');
+  const previous=tools.locator('.warp-last-failure');
   const sample={external_ip:'203.0.113.56',trace_ip:'192.0.2.11'};
   xrayHealth.warp={...xrayHealth.warp,...sample,checked_at:at(1),result:'partial',tested:3,passed:1,
    ip_history:[{...sample,at:at(1)},{at:at(6),trace_ip:'192.0.2.10'}]};
   await reload();
   assert.match(await xrayStatus.innerText(),/Часть сайтов недоступна · Внешние проверки 1 из 3/);
+  assert.equal(await checks.count(),0);
+  Object.assign(xrayHealth.warp,{controls:['aws'],last_failure:{checked_at:at(1),result:'partial',tested:3,passed:1,controls:['aws']}});
+  await reload();
+  assert.deepEqual(await checks.allTextContents(),['✕ Google','✕ Apple','✓ AWS']);
+  assert.equal(await previous.count(),0);
   assert.match(await tools.innerText(),/203\.0\.113\.56/);
   assert.equal(await tools.locator('time').getAttribute('datetime'),at(1));
   assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
@@ -281,7 +288,7 @@ async function run(browser,width,role,colorScheme){
   assert.equal(await reconnect(x).isDisabled(),true);
   assert.deepEqual(reconnects,Array(3).fill(['/api/admin/servers/x/warp/reconnect','POST','token',{protocol:'xhttp'}]));
   const scrollY=await page.evaluate(()=>window.scrollY);
-  for(const [status,label] of [['running',/Переподключаем/],['verifying',/Проверяем выход/],['failed',/Не удалось/]]){
+  for(const [status,label] of [['running',/Переподключаем/],['verifying',/Проверяем выход/],['failed',/Попытка не удалась/]]){
    xrayHealth.warp.reconnect_state=status;
    xrayHealth.warp.automatic=true;
    xrayHealth.warp.reconnect_at=at(0);
@@ -293,12 +300,48 @@ async function run(browser,width,role,colorScheme){
    assert.equal(await reconnect(x).isDisabled(),true);
    assert.ok(Math.abs((await page.evaluate(()=>window.scrollY))-scrollY)<3);
   }
-  assert.match(await tools.innerText(),/Повтор доступен с/);
+  assert.match(await tools.innerText(),/Вручную можно повторить с/);
   assert.match(await tools.innerText(),/Ключ SSH не совпадает/);
-  assert.match(await xrayStatus.innerText(),/Не удалось восстановить выход · Ключ SSH не совпадает/);
-  Object.assign(xrayHealth.warp,{result:'ok',passed:2,next_allowed_at:at(1),reconnect_state:'recovered',reconnect_error:''});
+  assert.match(await xrayStatus.innerText(),/Попытка не удалась · Ключ SSH не совпадает/);
+  const failure={checked_at:at(0),result:'data',tested:3,passed:0,controls:[]};
+  Object.assign(xrayHealth.warp,failure,{last_failure:failure,next_allowed_at:at(1),reconnect_error:'data',retry_at:at(-5),
+   auto_attempts:1,incident_id:'still-open',trace_ip:'',external_ip:''});
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Cloudflare не подтвердил выход через WARP · Внешние проверки 0 из 3/);
+  assert.match(await tools.innerText(),/Cloudflare не подтвердил выход через WARP/);
+  assert.deepEqual(await checks.allTextContents(),['✕ Google','✕ Apple','✕ AWS']);
+  assert.match(await tools.innerText(),/Автоматических попыток за время сбоя · 1 · Проверка перед автоповтором/);
+  assert.equal(await reconnect(x).isEnabled(),true);
+  assert.equal(await previous.count(),0);
+  if(process.env.CUCHI_SCREENSHOTS)await tools.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-retry-'+width+'.png')});
+  Object.assign(xrayHealth.warp,{retry_limited:true,auto_attempts:3,controls:null});
+  await reload();
+  assert.match(await tools.innerText(),/Достигнут часовой лимит автоповторов · Проверка перед автоповтором/);
+  assert.equal(await checks.count(),0);
+  assert.equal(await reconnect(x).isEnabled(),true);
+  Object.assign(xrayHealth.warp,{retry_limited:false,retry_at:null,controls:['apple','aws','google'],passed:3});
+  await reload();
+  assert.doesNotMatch(await tools.innerText(),/Проверка перед автоповтором/);
+  assert.match(await xrayStatus.innerText(),/Cloudflare не подтвердил выход через WARP · Внешние проверки 3 из 3/);
+  assert.deepEqual(await checks.allTextContents(),['✓ Google','✓ Apple','✓ AWS']);
+  Object.assign(xrayHealth.warp,sample,{checked_at:at(0),last_failure:{...failure,checked_at:at(2)},
+   result:'ok',passed:2,controls:['aws','apple'],reconnect_state:'recovered',reconnect_error:''});
+  await reload();
+  assert.match(await xrayStatus.innerText(),/ждём повторного подтверждения · Внешние проверки 2 из 3/);
+  assert.match(await tools.innerText(),/Ждём подтверждения восстановления/);
+  assert.doesNotMatch(await tools.innerText(),/прошло успешно/);
+  assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+  Object.assign(xrayHealth.warp,{incident_id:'',auto_attempts:0});
   await reload();
   assert.match(await xrayStatus.innerText(),/Выход подтверждён · Внешние проверки 2 из 3/);
+  assert.match(await tools.innerText(),/Переподключение прошло успешно/);
+  assert.match(await previous.innerText(),/Последний сбой/);
+  assert.match(await previous.innerText(),/Cloudflare не подтвердил выход через WARP · Внешние проверки 0 из 3/);
+  assert.equal(await previous.locator('time').getAttribute('datetime'),at(2));
+  assert.deepEqual(await previous.locator('li').allTextContents(),['✕ Google','✕ Apple','✕ AWS']);
+  assert.deepEqual(await checks.allTextContents(),['✕ Google','✓ Apple','✓ AWS']);
+  assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+  if(process.env.CUCHI_SCREENSHOTS)await tools.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-recovered-'+width+'.png')});
   assert.equal(await reconnect(x).isEnabled(),true);
   await a.locator('.server-settings > summary').click();
   await reconnect(a).click();

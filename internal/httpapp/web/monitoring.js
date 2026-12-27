@@ -365,6 +365,15 @@ const warpResults={
  host_key_mismatch:'Ключ SSH не совпадает',
  skipped:'Проверка пропущена'
 };
+function warpProbeLabel(check){
+ let label=warpResults[check.result]||'Нет результата проверки';
+ if(check.incident_id&&check.result==='ok')label='Проверка прошла, ждём повторного подтверждения';
+ if(check.tested===3){
+  if(check.result==='data')label='Cloudflare не подтвердил выход через WARP';
+  label+=` · Внешние проверки ${check.passed} из 3`;
+ }
+ return label;
+}
 function warpStatus(protocol,check){
  const service=protocol==='awg'?'AmneziaWG':'Xray';
  const line=node('span','warp-status',`WARP · ${service} · `);
@@ -384,12 +393,7 @@ function warpStatus(protocol,check){
   return line;
  }
  const stale=Date.now()-Date.parse(check.checked_at)>15*60*1000;
- let label=warpResults[check.result]||'Нет результата проверки';
- if(stale)label='Нет свежей проверки';
- else if(check.incident_id&&check.result==='ok')label='Проверка прошла, ждём повторного подтверждения';
- if(!stale&&check.tested>0&&['ok','partial'].includes(check.result)){
-  label+=` · Внешние проверки ${check.passed??0} из ${check.tested}`;
- }
+ const label=stale?'Нет свежей проверки':warpProbeLabel(check);
  if(stale||check.incident_id||check.reconnect_state==='failed'||(check.result&&check.result!=='ok'&&check.result!=='skipped'))line.classList.add('host-warning');
  const when=node('time','',dateLabel(check.checked_at));
  when.dateTime=check.checked_at;

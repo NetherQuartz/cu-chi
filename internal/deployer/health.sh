@@ -58,6 +58,9 @@ if report=$(timeout --signal=TERM --kill-after=5s 70s docker run --rm --pull=nev
  outcome=HEALTH_OK
  if [ "${4:-direct}" = warp ]; then outcome=$report; fi
 else
+ # The WARP script reports even a complete network outage as four
+ # structured fields. A failed process means the probe itself broke.
+ if [ "${4:-direct}" = warp ]; then exit 1; fi
  outcome=HEALTH_DATA
 fi
 # A successful probe is acknowledged only after its peer has been removed.

@@ -35,11 +35,11 @@ func warpEvidence(out string) WarpCheck {
 		}
 		fields[k] = v
 	}
-	w := WarpCheck{Result: "data", Tested: 3}
+	w := WarpCheck{Result: "data", Tested: 3, Controls: []string{}}
 	for _, name := range []string{"google", "apple"} {
 		switch fields[name] {
 		case "1":
-			w.Passed++
+			w.Controls = append(w.Controls, name)
 		case "0":
 		default:
 			return invalid
@@ -50,8 +50,9 @@ func warpEvidence(out string) WarpCheck {
 			return invalid
 		}
 		w.ExternalIP = aws
-		w.Passed++
+		w.Controls = append(w.Controls, "aws")
 	}
+	w.Passed = len(w.Controls)
 	switch trace := fields["trace"]; trace {
 	case "off":
 		w.Result = "off"

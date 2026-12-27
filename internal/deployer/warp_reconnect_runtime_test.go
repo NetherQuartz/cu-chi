@@ -80,44 +80,130 @@ func TestAWGWarpReconnectRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	settings, keys := awg.NewSettings(), awg.NewKeys()
+	wgClient, wgExit := awg.NewKeys(), awg.NewKeys()
 	write("egress-mode", "warp\n")
 	write("warp-address", "172.16.0.2/32\n")
-	write("warp.conf", fmt.Sprintf("[Interface]\nPrivateKey = %s\n[Peer]\nPublicKey = %s\nEndpoint = 192.0.2.2:2408\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", awg.NewKeys().Private, awg.NewKeys().Public))
-	write("awg0.conf", awg.NewSettings().Server(nil))
-	// A local gateway image can also provide the required AWG and WG tools.
-	// Exercise the exact server entrypoint and egress rules from this checkout.
-	scripts, err := filepath.Abs("../../deploy/awg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cid := reconnectDocker(t, "run", "-d", "--pull=never", "--network", "none", "--cap-drop=ALL", "--cap-add", "NET_ADMIN",
-		"--device", "/dev/net/tun", "--read-only", "--tmpfs", "/run", "--tmpfs", "/tmp", "-v", root+":/config:ro",
-		"-v", scripts+"/entrypoint.sh:/usr/local/bin/cuchi-awg:ro", "-v", scripts+"/egress.sh:/usr/local/bin/cuchi-egress:ro",
-		"--entrypoint", "/usr/local/bin/cuchi-awg", image)
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", cid).Run() })
-	for range 25 {
-		if exec.CommandContext(t.Context(), "docker", "exec", cid, "test", "-f", "/run/cuchi-ready").Run() == nil {
-			break
+	write("awg0.conf", settings.Server([]awg.Peer{{Public: keys.Public, PSK: keys.PSK, Address: "10.66.0.2"}}))
+	write("probe.conf", settings.Probe(keys))
+	write("exit.conf", fmt.Sprintf("[Interface]\nPrivateKey = %s\nListenPort = 51821\n[Peer]\nPublicKey = %s\nAllowedIPs = 172.16.0.2/32\n", wgExit.Private, wgClient.Public))
+
+	network := "warp-reconnect-" + cryptobox.ID()
+	reconnectDocker(t, "network", "create", "--internal", network)
+	t.Cleanup(func() { exec.Command("docker", "network", "rm", network).Run() })
+	start := func(args ...string) string {
+		t.Helper()
+		base := []string{"run", "-d", "--pull=never", "--network", network, "--cap-drop=ALL", "--cap-add", "NET_ADMIN",
+			"--device", "/dev/net/tun", "--read-only", "--tmpfs", "/run", "--tmpfs", "/tmp", "-v", root + ":/config:ro",
+			"--sysctl", "net.ipv4.ip_forward=1", "--sysctl", "net.ipv4.conf.all.rp_filter=0", "--sysctl", "net.ipv4.conf.default.rp_filter=0"}
+		cid := reconnectDocker(t, append(base, args...)...)
+		t.Cleanup(func() { exec.Command("docker", "rm", "-f", cid).Run() })
+		for range 50 {
+			if exec.CommandContext(t.Context(), "docker", "exec", cid, "test", "-f", "/run/cuchi-ready").Run() == nil {
+				return cid
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
+		t.Fatal("test container did not become ready")
+		return ""
 	}
+	// The same HTTP responder is reachable both via the tunnel and on the
+	// Docker subnet. Verify which interface received each successful request.
+	exit := start("--entrypoint", "sh", image, "-ec", `
+ip link add wg0 type wireguard
+wg setconf wg0 /config/exit.conf
+ip addr add 172.16.0.1/32 dev wg0
+ip link set wg0 mtu 1280 up
+ip route add 172.16.0.2/32 dev wg0
+iptables -A INPUT -i wg0 -p tcp --dport 9090 -j ACCEPT
+mkdir /tmp/www
+echo received >/tmp/www/test
+touch /run/cuchi-ready
+exec httpd -f -p 9090 -h /tmp/www`)
+	target := reconnectDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", exit)
+	config := fmt.Sprintf("[Interface]\nPrivateKey = %s\n[Peer]\nPublicKey = %s\nEndpoint = %s:51821\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", wgClient.Private, wgExit.Public, target)
+	write("warp.conf", config)
+	// Use the original binaries and egress installer baked into the image.
+	cid := start("--network-alias", "cuchi-awg", "--entrypoint", "/usr/local/bin/cuchi-awg", image)
+	client := start("--entrypoint", "sh", image, "-ec", `
+amneziawg-go -f probe0 >/tmp/awg.log 2>&1 &
+for i in $(seq 1 50); do [ -S /run/amneziawg/probe0.sock ] && break; sleep 0.1; done
+awg setconf probe0 /config/probe.conf
+ip addr add 10.66.0.2/32 dev probe0
+ip link set probe0 mtu 1280 up
+ip route add "$1/32" dev probe0
+touch /run/cuchi-ready
+wait`, "--", target)
 	inspect := func(cmd string) string { return reconnectDocker(t, "exec", cid, "sh", "-ec", cmd) }
-	const state = `awg show awg0 public-key; wg show warp0 public-key; cat /run/cuchi-egress-mode; ip route show table 200`
-	const port = "wg show warp0 listen-port"
-	inspect("wg set warp0 listen-port 10001")
-	before, old := inspect(state), inspect(port)
+	url := "http://" + target + ":9090/test"
+	transfer := func() {
+		t.Helper()
+		const packets = `iptables -nvx -L INPUT | awk '/ACCEPT.*wg0/ {print $1}'`
+		prev := reconnectDocker(t, "exec", exit, "sh", "-ec", packets)
+		got := reconnectDocker(t, "exec", client, "curl", "-fsS", "--max-time", "5", "--retry", "1", url)
+		if got != "received" || prev == reconnectDocker(t, "exec", exit, "sh", "-ec", packets) {
+			t.Fatal("client traffic did not cross the WG tunnel")
+		}
+	}
 	_, body, ok := strings.Cut(warpReconnect, `docker exec "$cid" sh -ec '`)
 	body, _, end := strings.Cut(body, `' >/dev/null`)
 	if !ok || !end {
 		t.Fatal("missing AWG reconnect command")
 	}
+	const state = `awg show awg0 public-key; awg show awg0 peers; wg show warp0 public-key; wg show warp0 peers
+cat /run/cuchi-egress-mode; ip route show table 200; ip rule show; iptables -S; iptables -t nat -S`
+	const port = "wg show warp0 listen-port"
+	const forwarded = `iptables -nvx -L CUCHI-EGRESS | awk '/ACCEPT/ {print $1}'`
+	transfer()
+	before, old, count := inspect(state), inspect(port), inspect(forwarded)
 	inspect(body)
-	if before != inspect(state) || old == inspect(port) {
-		t.Fatal("WARP rebind or key preservation failed")
+	if before != inspect(state) || old == inspect(port) || count == "" || count == "0" || count != inspect(forwarded) {
+		t.Fatal("healthy reconnect failed to rebind or rewrote the forwarding chain")
 	}
+	transfer()
+
+	// Drop the first handshake response, then restore reachability. An
+	// unestablished session must reconnect without reinstalling iptables.
+	inspect(`iptables -I INPUT -i eth0 -p udp --sport 51821 -j DROP
+wg setconf warp0 /config/warp.conf
+sleep 0.3
+test "$(wg show warp0 latest-handshakes | cut -f2)" = 0
+iptables -D INPUT -i eth0 -p udp --sport 51821 -j DROP`)
+	old, count = inspect(port), inspect(forwarded)
+	inspect(body)
+	if before != inspect(state) || old == inspect(port) || count != inspect(forwarded) {
+		t.Fatal("stale session refresh touched AWG policy or failed to rebind")
+	}
+	transfer()
+
+	// Recover a previous interrupted guard, route loss, and interface loss.
+	for _, damage := range []string{"iptables -I FORWARD 1 -i awg0 -j DROP", "ip rule del pref 100", "ip link del warp0"} {
+		inspect(damage)
+		inspect(body)
+		if before != inspect(state) {
+			t.Fatalf("runtime policy not restored after %s", damage)
+		}
+		transfer()
+	}
+	// Force the installed wg setconf to fail after the temporary guard.
+	// Even a target reachable on eth0 must be inaccessible to the client.
 	inspect("ip link del warp0")
-	inspect(body)
-	if before != inspect(state) || !strings.Contains(before, "unreachable default") {
-		t.Fatal("missing WARP interface or forwarding protection")
+	write("warp.conf", config+"Invalid = yes\n")
+	if exec.CommandContext(t.Context(), "docker", "exec", cid, "sh", "-ec", body).Run() == nil {
+		t.Fatal("installer failure reported as a successful reconnect")
 	}
+	if !strings.Contains(inspect("ip route show table 200"), "unreachable default") ||
+		inspect("iptables -S FORWARD | sed -n 2p") != "-A FORWARD -i awg0 -j DROP" {
+		t.Fatal("repair failure lost forwarding or routing protection")
+	}
+	if reconnectDocker(t, "exec", cid, "curl", "-fsS", "--max-time", "3", url) != "received" ||
+		exec.CommandContext(t.Context(), "docker", "exec", client, "curl", "-fsS", "--max-time", "2", url).Run() == nil {
+		t.Fatal("could not rule out a fallback to eth0")
+	}
+	write("warp.conf", config)
+	inspect(body)
+	if before != inspect(state) {
+		t.Fatal("retry after failed installer left a stale guard or changed identities")
+	}
+	transfer()
 }

@@ -33,19 +33,67 @@ awg)
     digest=$(inspect image inspect -f '{{.Id}}' "$ref")
     meta=$(inspect container inspect -f '{{index .Config.Labels "io.cuchi.server"}} {{.Image}} {{.HostConfig.NetworkMode}} {{.State.Running}} {{range .Mounts}}{{if eq .Destination "/config"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$cid")
     [[ $meta == "$id $digest cuchi-awg true bind false $base/config" ]] || invalid
-    # The standard installer guards AWG forwarding, reinstalls the WG peer
-    # and restores the deny route even if warp0 disappeared. Rebind the WG
-    # socket to a fresh kernel-selected port without touching awg0.
     (( SECONDS < 15 )) || exit 1
     # Evaluate these paths in the container. Bound the installer there too,
     # since a disconnected Docker client does not cancel its exec process.
     # shellcheck disable=SC2016
-    timeout -k 1 14 docker exec "$cid" sh -ec '
+    timeout -k 1 20 docker exec "$cid" sh -ec '
         [ "$(cat /config/egress-mode)" = warp ] &&
         [ "$(cat /run/cuchi-egress-mode)" = warp ] &&
         test -f /run/cuchi-ready && test -s /config/warp.conf && test -s /config/warp-address || exit 78
-        timeout -k 1 10 /usr/local/bin/cuchi-egress warp
-        wg set warp0 listen-port 0
+        peer=$(sed -n "s/^PublicKey = //p" /config/warp.conf)
+        public=$(sed -n "s/^PrivateKey = //p" /config/warp.conf | wg pubkey) || exit 78
+        address=$(cat /config/warp-address)
+        [ -n "$peer" ] && [ -n "$address" ] || exit 78
+        # A jump somewhere in FORWARD is insufficient: the legacy eth0
+        # allow rule must be unreachable for traffic from awg0.
+        guarded() {
+            [ "$(iptables -S FORWARD | sed -n 2p)" = "-A FORWARD -i awg0 -j CUCHI-EGRESS" ] &&
+            [ "$(iptables -S CUCHI-EGRESS)" = "-N CUCHI-EGRESS
+-A CUCHI-EGRESS -s 10.66.0.0/16 -o warp0 -j ACCEPT
+-A CUCHI-EGRESS -j DROP" ]
+        }
+        ready() {
+            guarded &&
+            iptables -C FORWARD -i warp0 -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT &&
+            iptables -t nat -C POSTROUTING -s 10.66.0.0/16 -o warp0 -j MASQUERADE &&
+            ip -4 rule show | grep -Eq "^100:[[:space:]]+from all iif awg0 lookup 200$" &&
+            ip -4 route show table 200 | grep -Eq "^unreachable default metric 32760([[:space:]]|$)" &&
+            ip -4 route get 192.0.2.1 from 10.66.0.2 iif awg0 | grep -q " dev warp0 table 200" &&
+            ip -o -4 addr show dev warp0 | grep -Fq " inet $address " &&
+            ip -o link show dev warp0 | grep -Eq "[<,]UP[,>].* mtu 1280 " &&
+            [ "$(wg show warp0 public-key)" = "$public" ] &&
+            [ "$(wg show warp0 peers)" = "$peer" ] &&
+            [ "$(wg show warp0 allowed-ips | cut -f2)" = "0.0.0.0/0" ] &&
+            [ "$(wg show warp0 persistent-keepalive | cut -f2)" = 25 ] &&
+            endpoint=$(wg show warp0 endpoints | cut -f2) &&
+            [ -n "$endpoint" ] && [ "$endpoint" != "(none)" ]
+        }
+        reset=no
+        if ready; then
+            last=$(wg show warp0 latest-handshakes | cut -f2)
+            if [ "$last" -eq 0 ] || [ "$(( $(date +%s) - last ))" -ge 180 ]; then
+                reset=yes
+            fi
+        else
+            # Only a broken stack needs the installer and its temporary
+            # FORWARD guard. Never remove a guard on partial failure.
+            if ! timeout -k 1 10 /usr/local/bin/cuchi-egress warp || ! ready; then
+                guarded || [ "$(iptables -S FORWARD | sed -n 2p)" = "-A FORWARD -i awg0 -j DROP" ] ||
+                    iptables -w 2 -I FORWARD 1 -i awg0 -j DROP
+                exit 1
+            fi
+        fi
+        old=$(wg show warp0 listen-port)
+        if [ "$reset" = yes ]; then
+            # An expired session may need a fresh handshake. Reuse its
+            # resolved endpoint, avoiding DNS and preserving all AWG peers.
+            wg set warp0 listen-port 0 peer "$peer" remove peer "$peer" \
+                endpoint "$endpoint" allowed-ips 0.0.0.0/0 persistent-keepalive 25
+        else
+            wg set warp0 listen-port 0
+        fi
+        [ "$(wg show warp0 listen-port)" != "$old" ] && ready || exit 1
     ' >/dev/null || { [[ $? == 78 ]] && invalid; exit 1; }
     ;;
 xhttp)

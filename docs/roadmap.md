@@ -44,7 +44,7 @@ Detailed requirements: [health and notifications](health-notifications.md). Moni
 ## Egress and protocol adapters
 
 - WARP real external AWG forwarding, UDP DNS/TLS, large transfers, restart and failure/rollback passed on a dedicated Ubuntu 26.04 VPS; QUIC-specific and native-client UI checks remain.
-- Per-server direct/WARP policy is implemented, direct by default. Family AWG and hosted XHTTP now use WARP with separate controls and verified public exits. Periodic WARP verification covers both AWG and XHTTP, with per-server status, outage and recovery alerts. Independent HTTPS checks, bounded automatic recovery, admin reconnect and exit IP history are implemented. The first natural AWG recovery was confirmed in production. Observe XHTTP recovery and physical failure alerts during future incidents.
+- Per-server direct/WARP policy is implemented, direct by default. Family AWG and hosted XHTTP now use WARP with separate controls and verified public exits. Periodic WARP verification covers both AWG and XHTTP, with per-server status, outage and recovery alerts. Independent HTTPS checks, bounded automatic recovery, admin reconnect and exit IP history are implemented. Natural AWG recovery and a subsequent manual recovery were confirmed in production. Bounded automatic retries and per-service failure details are implemented. Verify the new retry timing and physical alerts on the next natural outage.
 - Xray/VLESS subscriptions are implemented for REALITY and XHTTP with TLS. Per-client counters currently cover AmneziaWG.
 
 ## Deliberately outside the first release

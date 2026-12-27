@@ -102,8 +102,8 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	save := func(result string, n int) {
 		t.Helper()
-		at = at.Add(time.Minute)
-		c := egress.WarpCheck{Result: result, Tested: 3, Passed: n, TraceIP: "192.0.2.12"}
+		at = at.Add(time.Millisecond)
+		c := egress.WarpCheck{Result: result, Tested: 3, Passed: n, Controls: []string{"google", "apple", "aws"}[:n], TraceIP: "192.0.2.12"}
 		if n == 3 {
 			c.ExternalIP = "198.51.100.11"
 		}
@@ -145,7 +145,7 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	claim()
 	save("partial", 1)
 	h := watchHealth(t, a, admin)
-	if h.State != "failed" || h.ReconnectError != "partial" || h.Incident == "" || h.Attempts != 1 {
+	if h.RetryAt == nil || h.AutoAttempts != 1 || h.State != "failed" || h.ReconnectError != "partial" || h.Incident == "" || h.Attempts != 1 {
 		t.Fatal(h)
 	}
 	for range 4 {
@@ -177,17 +177,45 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	if err != nil || !j.Eligible || j.Kind != "warp_recovered" {
 		t.Fatal("missing recovery", err)
 	}
-	// A second independent outage can trigger one more attempt.
-	for range 2 {
-		save("partial", 0)
+	if h.RetryAt != nil || h.AutoAttempts != 0 || h.LastFailure == nil || h.LastFailure.Controls == nil || len(h.LastFailure.Controls) != 0 || len(h.Controls) != 3 {
+		t.Fatal("recovery lost failure evidence or left a retry", h)
 	}
-	claim()
-	for range 2 {
-		save("ok", 3)
-	}
-	for range 4 {
+	// The hourly budget spans multiple distinct incidents and does not
+	// disappear when the healthy streak resets the backoff.
+	for i := 2; i <= 6; i++ {
+		ageWarpStarts(t, a, 65)
+		save("partial", 1)
 		save("partial", 0)
+		claim()
+		for range 2 {
+			save("ok", 3)
+		}
+	}
+	ageWarpStarts(t, a, 65)
+	for range 2 {
+		save("partial", 1)
 		empty()
+	}
+	h = watchHealth(t, a, admin)
+	if !h.RetryLimited || h.RetryAt == nil || h.RetryAt.Before(time.Now().Add(50*time.Minute)) {
+		t.Fatal("missing rolling cap", h)
+	}
+	ageWarpStarts(t, a, 3601)
+	save("partial", 0)
+	claim()
+}
+
+// Advance the database's recent start times without sleeping or bypassing
+// claim-time checks. Samples remain fresh and ordered in the test clock.
+func ageWarpStarts(t *testing.T, a *App, seconds int) {
+	t.Helper()
+	_, err := a.db.Pool.Exec(t.Context(), `UPDATE warp_watch SET
+ started_at=started_at-make_interval(secs=>$1),
+ last_auto=last_auto-make_interval(secs=>$1),
+ previous_auto=previous_auto-make_interval(secs=>$1),
+ auto_starts=ARRAY(SELECT stamp-make_interval(secs=>$1) FROM unnest(auto_starts) AS stamp)`, float64(seconds))
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

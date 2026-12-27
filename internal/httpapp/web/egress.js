@@ -19,7 +19,7 @@ const egressName=mode=>mode==='warp'?'WARP':'прямой выход';
 const warpSteps={
  queued:'Переподключение в очереди',running:'Переподключаем WARP',
  verifying:'Проверяем выход после переподключения',recovered:'Переподключение прошло успешно',
- failed:'Не удалось восстановить выход',cancelled:'Переподключение отменено'
+ failed:'Попытка не удалась',cancelled:'Переподключение отменено'
 };
 function reconnectingWarp(check){
  return ['queued','running','verifying'].includes(check?.reconnect_state);
@@ -61,10 +61,25 @@ function openWarpHistory(server,check){
  dialog.showModal();
  dialog.scrollTop=0;
 }
+function appendWarpControls(container,sample){
+ if(sample.tested!==3||!Array.isArray(sample.controls))return;
+ const list=node('ul','warp-controls');
+ list.setAttribute('aria-label','Внешние проверки');
+ for(const name of ['Google','Apple','AWS']){
+  const ok=sample.controls.includes(name.toLowerCase());
+  const item=node('li',ok?'':'host-warning',(ok?'✓ ':'✕ ')+name);
+  item.setAttribute('aria-label',name+' · '+(ok?'проверка прошла':'проверка не прошла'));
+  list.append(item);
+ }
+ container.append(list);
+}
 function warpTools(server,xray,check,disabled){
  const tools=node('div','warp-tools'),controls=node('div','card-actions');
  const inProgress=reconnectingWarp(check);
  const cooldown=Date.parse(check.next_allowed_at)>Date.now();
+ const failedProbe=check.tested===3&&['partial','data','off'].includes(check.result);
+ if(failedProbe)tools.append(node('div','small',warpProbeLabel(check)));
+ appendWarpControls(tools,check);
  if(check.trace_ip||check.external_ip){
   const stamp=node('time','small','Замер IP · '+dateLabel(check.checked_at));
   if(check.checked_at)stamp.dateTime=check.checked_at;
@@ -72,17 +87,33 @@ function warpTools(server,xray,check,disabled){
  }
  if(warpSteps[check.reconnect_state]){
   const status=node('div','warp-attempt');
-  const tone=inProgress?'progress':check.reconnect_state==='failed'?'warning':'';
+  const unconfirmed=check.reconnect_state==='recovered'&&check.incident_id;
+  const title=unconfirmed?'Ждём подтверждения восстановления':warpSteps[check.reconnect_state];
+  const tone=inProgress||unconfirmed?'progress':check.reconnect_state==='failed'?'warning':'';
   const details=[check.automatic?'Автоматически':'Вручную'];
-  if(check.attempts>1)details.push('Попыток · '+check.attempts);
+  if(check.attempts>1&&!check.auto_attempts)details.push('Всего попыток · '+check.attempts);
   if(check.reconnect_at)details.push(dateLabel(check.reconnect_at));
-  status.append(statusTag(warpSteps[check.reconnect_state],tone),node('span','small',details.join(' · ')));
+  status.append(statusTag(title,tone),node('span','small',details.join(' · ')));
   tools.append(status);
-  if(check.reconnect_state==='failed'){
-   const result=Date.parse(check.checked_at)>=Date.parse(check.reconnect_at)?check.result:'';
-   const reason=warpResults[check.reconnect_error]||warpResults[result]||'Проверка после переподключения ещё не завершена';
+  const result=check.reconnect_error||(Date.parse(check.checked_at)>=Date.parse(check.reconnect_at)?check.result:'');
+  if(check.reconnect_state==='failed'&&!(failedProbe&&result===check.result)){
+   const reason=warpResults[result]||'Проверка после переподключения ещё не завершена';
    tools.append(node('p','small',reason));
   }
+ }
+ const retry=[];
+ if(check.auto_attempts>0)retry.push('Автоматических попыток за время сбоя · '+check.auto_attempts);
+ if(check.retry_limited)retry.push('Достигнут часовой лимит автоповторов');
+ if(check.retry_at)retry.push('Проверка перед автоповтором · '+dateLabel(check.retry_at));
+ if(retry.length)tools.append(node('p','small warp-retry',retry.join(' · ')));
+ const last=check.last_failure;
+ if(last?.checked_at&&last.checked_at!==check.checked_at){
+  const previous=node('div','warp-last-failure small');
+  const time=node('time','',dateLabel(last.checked_at));
+  time.dateTime=last.checked_at;
+  previous.append('Последний сбой · ',time,node('div','',warpProbeLabel(last)));
+  appendWarpControls(previous,last);
+  tools.append(previous);
  }
  const reconnect=actionButton('Переподключить WARP',()=>openEgress(server,xray,'reconnect'));
  reconnect.setAttribute('aria-haspopup','dialog');
@@ -94,7 +125,7 @@ function warpTools(server,xray,check,disabled){
   controls.append(history);
  }
  tools.append(controls);
- if(cooldown&&!inProgress)tools.append(node('p','small','Повтор доступен с '+dateLabel(check.next_allowed_at)));
+ if(cooldown&&!inProgress)tools.append(node('p','small','Вручную можно повторить с '+dateLabel(check.next_allowed_at)));
  return tools;
 }
 function egressControl(server,busy,xray) {
