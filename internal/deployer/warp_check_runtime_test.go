@@ -13,6 +13,18 @@ import (
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 )
 
+// A Linux bind mount keeps the runner UID. Container UID 0 without
+// DAC_OVERRIDE needs read and search permission even on test fixtures.
+// Only mount this child. Its private parent still protects it on the host.
+func warpFixtureDir(t *testing.T) string {
+	t.Helper()
+	child := filepath.Join(t.TempDir(), "config")
+	if err := os.Mkdir(child, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return child
+}
+
 // Optional real-packet test. Both images must already be present. The
 // disposable Docker network has no public interface. One TLS/DNS fixture
 // accepts only traffic originating from the synthetic AWG peer.
@@ -38,10 +50,10 @@ func TestWarpCheckAWGClient(t *testing.T) {
 		exec.Command("docker", "rm", "-f", service, prefix+"-controls", prefix+"-probe").Run()
 		exec.Command("docker", "network", "rm", prefix).Run()
 	})
-	dir := t.TempDir()
+	dir := warpFixtureDir(t)
 	write := func(name, content string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -74,9 +74,9 @@ func TestAWGWarpReconnectRuntime(t *testing.T) {
 	if image == "" {
 		t.Skip("requires local AWG runtime image")
 	}
-	root := t.TempDir()
+	root := warpFixtureDir(t)
 	write := func(file, data string) {
-		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
