@@ -463,3 +463,9 @@ The owner updated the NAS. Readiness returned 200 and all four changed web asset
 No operator restart, direct fallback or forced outage was used in this verification. Physical delivery of a failed-recovery push, the DSM backup metadata and the next natural XHTTP recovery remain unverified.
 
 Both scheduled probes passed all three controls again on the next cycle, with no second automatic restart. An independent Mac tunnel check briefly passed only one control, then all three on nine consecutive checks. Its AWS address also changed between successful checks. Avoid inferring the cause of short intermittent failures from a single IP or from samples five minutes apart.
+
+## 2026-12-28 Subsequent AWG exit incident
+
+The second automatic AWG reconnect within the hour did not restore the exit. The incident alert appeared in the portal. The VPS still answered SSH, its AWG interface was up and clients continued to handshake. The owner switched the gateway to XHTTP and the VM confirmed application. Leave it on XHTTP. Both uplinks still use WARP.
+
+One owner-approved manual WARP reconnect on the AWG server was followed by two successful probes with all three controls passing, fresh client handshakes and traffic, and a recovery notice. Both observed addresses differed from the previous successful observations. No direct fallback or profile changes were made by the operator. These measurements do not identify the original cause. The per-incident and hourly retry limits were both reached. On recurrence, correlate the pre-reconnect trace and individual control outcomes with post-reconnect reachability before attributing the incident to IP filtering, the provider or the update. Physical Web Push receipt was not verified.
