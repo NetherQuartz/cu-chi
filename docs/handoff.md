@@ -1,6 +1,6 @@
 # Session handoff
 
-Last updated 2026-12-27. This file intentionally contains no private infrastructure details or credentials.
+Last updated 2026-12-28. This file intentionally contains no private infrastructure details or credentials.
 
 ## Owner decisions
 
@@ -456,4 +456,10 @@ Local verification passed with isolated PostgreSQL, Go race tests, vet and all f
 
 [Release CI](https://github.com/NetherQuartz/cu-chi/actions/runs/52163113537) passed for `181df16`. The two Linux packet fixtures use a read-only mount under a private temporary directory so the test containers can read generated files without DAC_OVERRIDE. Both published architectures passed startup, health and asset comparisons. An isolated upgrade from 027 preserved a pre-existing notification. During testing a client reported WARP active with zero of three controls passing, then recovered without intervention. A later AWS address change coincided with two controls passing. This does not identify a specific IP as the cause.
 
-DSM denied browser control before any change. The last confirmed NAS version is `6f2cd42`. Pending owner rollout of app and backup metadata to `181df16`. Verify readiness, backup and both live WARP measurements after deployment. No live reconnect or failure push was induced.
+## 2026-12-28 Owner rollout and first live recovery
+
+The owner updated the NAS. Readiness returned 200 and all four changed web assets matched `181df16`. The live admin cards showed current WARP measurements and IP history on both AWG and XHTTP. Both routes passed all three external controls. AWG reported a successful automatic reconnect following a missing AWS observation. The next history entry, 15 seconds after the reconnect request, showed AWS responding and a changed Cloudflare address. This is evidence of recovery on a real incident. It does not isolate the cause or guarantee future IP changes.
+
+No operator restart, direct fallback or forced outage was used in this verification. Physical delivery of a failed-recovery push, the DSM backup metadata and the next natural XHTTP recovery remain unverified.
+
+Both scheduled probes passed all three controls again on the next cycle, with no second automatic restart. An independent Mac tunnel check briefly passed only one control, then all three on nine consecutive checks. Its AWS address also changed between successful checks. Avoid inferring the cause of short intermittent failures from a single IP or from samples five minutes apart.
