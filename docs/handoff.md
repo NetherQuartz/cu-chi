@@ -484,3 +484,11 @@ Migration 030 associates the detail fields with their probe time. The previous p
 ## 2026-12-28 Administrator-only VPN alerts
 
 Older versions sent generic AWG outage and recovery messages to owners of active profiles. The portal now creates both events only for administrators. It checks visibility again for history, unread counts, read actions, queued pushes and claimed deliveries. Already accepted Web Push deliveries cannot be recalled. No subscription reset is needed. Ordinary users keep the existing status display and control their reminder preference.
+
+## 2026-12-28 Combined portal release verification
+
+Release `f97a8cd04e6000969befad4789a939c346a6d2ed` passed [GitHub Actions](https://github.com/NetherQuartz/cu-chi/actions/runs/52181102208) including isolated traffic, backup/restore and publication. Local vet, race tests with PostgreSQL and browser tests passed. Coverage includes legacy ordinary-user alerts, demotion between queueing and dispatch, forced preference flags, reminders, profile changes, Xray announcements and self-tests. Both published Linux images passed readiness and static file comparisons.
+
+A disposable PostgreSQL 17 database initialized by the previous portal with synthetic prior reconnects and history upgraded from 028 to 030. The two previous start times and exit history survived. The same upgrade passed on a restored 028 backup. A restored 030 backup passed readiness with the previous portal. No live database restore or outage simulation was performed.
+
+The last confirmed NAS image before rollout was `181df16`. Both WARP routes passed all three external checks. NAS rollout of `f97a8cd` awaits access to Container Manager. Update only the portal image and matching backup image tag. Check readiness, static files and fresh WARP results on both nodes, leaving the gateway on XHTTP. Observe actual retry behavior and administrative Web Push receipt on a future natural failure.
