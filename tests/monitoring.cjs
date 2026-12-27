@@ -7,6 +7,10 @@ const root=path.join(__dirname,'../internal/httpapp/web');
 async function run(browser,width,role,colorScheme){
  const context=await browser.newContext({viewport:{width,height:900},colorScheme,serviceWorkers:'block'});
  const page=await context.newPage(),errors=[];
+ if(role==='user')await page.addInitScript(()=>{
+  const registration={pushManager:{getSubscription:async()=>({endpoint:'https://push.example/device'})}};
+  Object.defineProperty(navigator,'serviceWorker',{value:{register:async()=>registration,ready:Promise.resolve(registration)}});
+ });
  page.setDefaultTimeout(5000);
  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message,e.stack);});
  const now=Date.now(),at=minutes=>new Date(now-minutes*60000).toISOString();
@@ -54,6 +58,11 @@ async function run(browser,width,role,colorScheme){
   const server=operation.startsWith('warp_awg')?servers[0]:xray;
   notices.push({...notices[0],kind,operation,server_id:server.id,server_name:server.name});
  }
+ for(const kind of ['outage','recovery'])notices.push({...notices[0],kind,operation:''});
+ const familyNotices=['reminder','awg_profile_update','xray_available','test'].map(kind=>({kind,severity:'info',created_at:at(2)}));
+ const legacyNotices=['outage','recovery','host_offline','host_recovered','warp_offline','warp_recovered','warp_reconnect_failed','management','job_failed'].map(kind=>({...notices[0],kind}));
+ let preferences={outages:true,recovery:true,reminders:true,operations:true,obsolete:true};
+ let userNotices=[...legacyNotices,...familyNotices],testCount=0;
  let latestCheck={reachability:success};
  let stamp=at(1);
  const memory={
@@ -69,6 +78,17 @@ async function run(browser,width,role,colorScheme){
   if(url.hostname!=='127.0.0.1'){errors.push('external request');return r.abort();}
   if(!p.startsWith('/api/'))return r.fulfill({path:path.join(root,p==='/'?'index.html':p)});
   if(role!=='admin'&&p.startsWith('/api/admin/'))errors.push('admin route as user');
+  if(p==='/api/push/preferences'){
+   if(r.request().method()!=='PUT'||r.request().headers()['x-csrf-token']!=='token')errors.push('bad preferences request');
+   preferences=r.request().postDataJSON();
+   return r.fulfill({status:204});
+  }
+  if(p==='/api/push/status')return r.fulfill({json:{registered:true,status:testCount?'pending':''}});
+  if(p==='/api/push/test'){
+   if(r.request().method()!=='POST'||r.request().postDataJSON().endpoint!=='https://push.example/device')errors.push('bad test push');
+   testCount++;
+   return r.fulfill({status:204});
+  }
   if(p.endsWith('/warp/reconnect')){
    const request=r.request();
    reconnects.push([p,request.method(),request.headers()['x-csrf-token'],request.postDataJSON()]);
@@ -96,7 +116,7 @@ async function run(browser,width,role,colorScheme){
    '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp,...(server.id==='x'?latestCheck:{})})),
    '/api/health':[awgHealth,xrayHealth],
    '/api/admin/servers/x/history':xHistory,'/api/admin/servers/a/history':history,
-   '/api/notifications':role==='admin'?notices:[{kind:'outage',severity:'warning',created_at:at(3)}],'/api/push':{preferences:{}},
+   '/api/notifications':role==='admin'?notices:userNotices,'/api/push':{preferences},
    '/api/notifications/unread-count':{count:0},
    '/api/session/activity':{expires_at:'2050-01-01T00:00:00Z'}
   };
@@ -400,18 +420,42 @@ async function run(browser,width,role,colorScheme){
    assert.equal(await card.getByRole('button',{name:'К серверу'}).count(),1);
   }
   assert.doesNotMatch(await sel('#notifications').innerText(),/блокиров|undefined/);
+  assert.match(await cards.nth(-2).innerText(),/Проблема с VPN/);
+  assert.match(await cards.last().innerText(),/VPN восстановлен/);
   for(const name of ['outages','recovery','operations']){
    assert.match(await sel('#push-preferences label:has([name='+name+'])').innerText(),/WARP/);
   }
+  await sel('#push-preferences button:enabled').waitFor();
+  await sel('#push-preferences [name=recovery]').uncheck();
+  await sel('#push-preferences button').click();
+  await sel('#toast').getByText('Настройки уведомлений сохранены').waitFor();
+  assert.deepEqual(preferences,{outages:true,recovery:false,operations:true,reminders:true});
   await assertLayout('notifications');
   await cards.nth(warpStart).getByRole('button',{name:'К серверу'}).click();
   await page.waitForFunction(()=>document.activeElement.dataset.key==='x');
  }else{
   assert.equal(await sel('.host-probe').count(),0);
   await sel('[data-view="notifications"]').click();
-  await sel('#notifications .notice-card').waitFor();
-  assert.doesNotMatch(await sel('#notifications-view').innerText(),/WARP|К серверу/);
-  assert.match(await sel('#notifications').innerText(),/Проблема с VPN/);
+  await sel('#push-preferences button:enabled').waitFor();
+  assert.doesNotMatch(await sel('#notifications-view').innerText(),/WARP|К серверу|Проблема с VPN|Сбои VPN|Восстановление|VPN восстановлен|Недоступность серверов/);
+  assert.deepEqual(await sel('#notifications .notice-card h2').allTextContents(),['Пора обновить профили','Обновите профиль AmneziaWG','Доступен новый Xray-сервер','Проверка уведомлений']);
+  const form=sel('#push-preferences');
+  assert.equal(await form.getByRole('checkbox').count(),1);
+  assert.equal(await form.locator('input:disabled:not(:checked)').count(),3);
+  const reminders=form.getByRole('checkbox',{name:/Напоминания о профилях/});
+  assert.equal(await reminders.isChecked(),true);
+  await reminders.uncheck();
+  await form.getByRole('button').click();
+  await sel('#toast').getByText('Настройки уведомлений сохранены').waitFor();
+  assert.deepEqual(preferences,{reminders:false});
+  await sel('#test-push').click();
+  await sel('#push-test-status').getByText(/Тест в очереди/).waitFor();
+  assert.equal(testCount,1);
+  assert.equal(await reminders.isChecked(),false);
+  await assertLayout('notifications');
+  userNotices=legacyNotices;
+  await page.evaluate(()=>loadNotifications());
+  assert.equal(await sel('#notifications .empty-state').isVisible(),true);
  }
  assert.deepEqual(errors,[]);
  console.log(width,colorScheme,role,'monitoring passed');
@@ -420,6 +464,6 @@ async function run(browser,width,role,colorScheme){
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
  try{
-  for(const settings of [[1360,'admin','light'],[390,'admin','dark'],[320,'admin','light'],[768,'user','dark']])await run(browser,...settings);
+  for(const settings of [[1360,'admin','light'],[390,'admin','dark'],[320,'admin','light'],[768,'user','dark'],[390,'user','light']])await run(browser,...settings);
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

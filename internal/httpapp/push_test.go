@@ -19,6 +19,46 @@ func pushBody(endpoint string) string {
 	b, _ := json.Marshal(map[string]any{"endpoint": endpoint, "expirationTime": nil, "keys": map[string]string{"p256dh": base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes()), "auth": base64.RawURLEncoding.EncodeToString(make([]byte, 16))}})
 	return string(b)
 }
+func TestPushPreferencesFollowCurrentRole(t *testing.T) {
+	a := testApp(t)
+	user, admin := account(t, a, "user"), account(t, a, "admin")
+	expect := func(who identity, want store.PushPreferences) {
+		t.Helper()
+		r := request(a, "GET", "/api/push", who, "")
+		requireStatus(t, r, 200)
+		var payload struct{ Preferences *store.PushPreferences }
+		if err := json.Unmarshal(r.Body.Bytes(), &payload); err != nil || payload.Preferences == nil || *payload.Preferences != want {
+			t.Fatalf("want preferences %+v, got %+v (%v)", want, payload.Preferences, err)
+		}
+	}
+	save := func(who identity, body string) {
+		t.Helper()
+		requireStatus(t, request(a, "PUT", "/api/push/preferences", who, body), 204)
+	}
+	const forceAdmin = `{"outages":true,"recovery":true,"operations":true,"reminders":false}`
+	expect(user, store.PushPreferences{Reminders: true})
+	save(user, forceAdmin)
+	expect(user, store.PushPreferences{})
+	save(user, `{"reminders":true}`)
+	expect(user, store.PushPreferences{Reminders: true})
+
+	// A browser with stale controls cannot change saved administrator settings
+	// after demotion, even though its session and reminder switch still work.
+	role := func(value string) {
+		t.Helper()
+		if _, err := a.db.Pool.Exec(t.Context(), "UPDATE users SET role=$1 WHERE id=$2", value, admin.user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect(admin, store.PushPreferences{Outages: true, Recovery: true, Operations: true, Reminders: true})
+	save(admin, `{"outages":false,"recovery":false,"operations":false,"reminders":true}`)
+	role("user")
+	save(admin, forceAdmin)
+	expect(admin, store.PushPreferences{})
+	role("admin")
+	expect(admin, store.PushPreferences{})
+}
+
 func TestPushOwnershipPreferencesDeliveryAndExpiry(t *testing.T) {
 	a := testApp(t)
 	ctx := context.Background()

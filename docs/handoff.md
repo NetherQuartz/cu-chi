@@ -12,6 +12,7 @@ Last updated 2026-12-28. This file intentionally contains no private infrastruct
 - Users keep their existing AmneziaWG apps and manually reissue/import device profiles.
 - Browser push reminders are wanted, including the documented iOS PWA installation step.
 - Keenetic LAN WireGuard, per-server WARP and VLESS subscriptions are implemented. Preserve fail-closed behavior on the gateway.
+- Automated VPN outage and recovery notifications are for administrators only. Ordinary users keep profile reminders, profile changes, Xray publication and browser self-tests.
 
 ## Implemented in the first working slice
 
@@ -479,3 +480,7 @@ The existing AWG runtime supports the new port rebind and stale WireGuard peer r
 Local PostgreSQL race tests reproduce a recovered AWG incident followed by an unsuccessful automatic restart in the same hour and a successful automatic retry. Vet, browser tests and isolated Docker tests passed, including AWG packet flow, interrupted forwarding repair, no direct fallback on installer failure and XHTTP verification. Validate both WARP cards after rollout. Leave the live network intact and wait for a natural incident to evaluate the new recovery behavior.
 
 Migration 030 associates the detail fields with their probe time. The previous portal (schema 028) can still write changed results after a rollback without violating the control count check. On re-upgrade the portal waits for a new measurement before showing individual services again.
+
+## 2026-12-28 Administrator-only VPN alerts
+
+Older versions sent generic AWG outage and recovery messages to owners of active profiles. The portal now creates both events only for administrators. It checks visibility again for history, unread counts, read actions, queued pushes and claimed deliveries. Already accepted Web Push deliveries cannot be recalled. No subscription reset is needed. Ordinary users keep the existing status display and control their reminder preference.

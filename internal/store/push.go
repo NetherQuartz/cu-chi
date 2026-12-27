@@ -32,9 +32,19 @@ func (s *Store) PushPreferences(ctx context.Context, u User) (PushPreferences, e
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
+	if u.Role != "admin" {
+		p.Outages, p.Recovery, p.Operations = false, false, false
+	}
 	return p, err
 }
 func (s *Store) SavePushPreferences(ctx context.Context, u User, p PushPreferences) error {
+	if u.Role != "admin" {
+		// Old clients may still send administrative fields. Ignore them and
+		// preserve any settings saved while this account was an administrator.
+		_, err := s.Pool.Exec(ctx, `INSERT INTO notification_preferences(user_id,reminders) VALUES($1,$2)
+ ON CONFLICT(user_id) DO UPDATE SET reminders=excluded.reminders`, u.ID, p.Reminders)
+		return err
+	}
 	_, err := s.Pool.Exec(ctx, `INSERT INTO notification_preferences(user_id,outages,recovery,reminders,operations) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO UPDATE SET outages=$2,recovery=$3,reminders=$4,operations=$5`, u.ID, p.Outages, p.Recovery, p.Reminders, p.Operations)
 	return err
 }
@@ -98,19 +108,15 @@ const currentXrayWarpPush = ` FROM xray_warp_health h
  AND h.attempted_at>now()-interval '15 minutes'
  AND (s.maintenance_until IS NULL OR s.maintenance_until<now())`
 
-const awgPushAudience = `(u.role='admin' OR EXISTS(
- SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id
- WHERE d.user_id=u.id AND pr.server_id=n.server_id AND pr.desired))`
-
-// AWG probes keep their ordinary family audience. The extra WARP detail
-// is valid only on an active node that still routes AWG through WARP.
+// WARP details are valid only on an active node still routing AWG through WARP.
 const currentAWGWarpPush = `(n.operation NOT IN ('warp_awg','warp_awg_failed') OR (h.warp_checked AND s.applied_egress_mode='warp'
  AND s.deleted_at IS NULL AND ` + monitorActive + `
  AND (s.maintenance_until IS NULL OR s.maintenance_until<now())))`
 
 // Enforce role, preferences, incident relevance and current migration audience again
 // immediately before sending. Groups are refreshed at OIDC login, as for sessions.
-const pushEligible = `(n.target_subscription_id IS NULL OR n.target_subscription_id=b.id) AND u.role<>'denied' AND n.expires_at>now() AND n.read_at IS NULL AND
+const pushEligible = `b.user_id=n.user_id AND (u.role='admin' OR ` + userNotice + `)
+ AND (n.target_subscription_id IS NULL OR n.target_subscription_id=b.id) AND u.role<>'denied' AND n.expires_at>now() AND n.read_at IS NULL AND
  CASE n.kind WHEN 'management' THEN u.role='admin' AND COALESCE(p.operations,true)
  WHEN 'warp_reconnect_failed' THEN u.role='admin' AND COALESCE(p.operations,true)
    AND EXISTS(SELECT 1 FROM warp_watch w JOIN servers s ON s.id=w.server_id
@@ -143,8 +149,8 @@ const pushEligible = `(n.target_subscription_id IS NULL OR n.target_subscription
    AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
     WHERE prior.user_id=u.id AND prior.incident_id=n.incident_id AND prior.kind='host_offline' AND delivered.status='accepted' AND delivered.subscription_id=b.id)
  WHEN 'job_failed' THEN u.role='admin' AND COALESCE(p.operations,true) AND n.operation<>'migration_cleanup'
- WHEN 'outage' THEN COALESCE(p.outages,true) AND ` + awgPushAudience + `
- WHEN 'recovery' THEN COALESCE(p.recovery,true) AND ` + awgPushAudience + `
+ WHEN 'outage' THEN COALESCE(p.outages,true)
+ WHEN 'recovery' THEN COALESCE(p.recovery,true)
    AND EXISTS(SELECT 1 FROM health_state h JOIN servers s ON s.id=h.server_id
     WHERE h.server_id=n.server_id AND h.incident_id IS NULL AND h.result='ok'
     AND h.attempted_at>now()-interval '15 minutes' AND ` + currentAWGWarpPush + `)

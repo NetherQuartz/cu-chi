@@ -2,7 +2,14 @@
 const noticeText={
  host_offline:'Три проверки подряд не прошли. Проверьте подключение по SSH и состояние контейнеров.',
  host_recovered:'Две проверки сервера подряд прошли успешно.',
- awg_profile_update:'В разделе «Устройства» скачайте новый .conf или откройте QR и замените профиль в приложении. Для домашнего шлюза примените профиль на VM.',xray_available:'Обновите подписку Xray в приложении или выпустите её в разделе «Устройства».',outage:'Проверка VPN несколько раз завершилась ошибкой. Администратор уведомлён.',management:'Не удаётся проверить сервер по SSH. Работа самого VPN не подтверждена и не опровергнута.',recovery:'Проверка туннеля, DNS и HTTPS снова проходит успешно.',reminder:'Доступен новый основной сервер. Перевыпустите профили устройств и импортируйте их в AmneziaWG.',test:'Тестовое уведомление Củ Chi.',job_failed:'Изменение VPN не удалось применить после повторных попыток. Проверьте задания сервера или домашнего шлюза.'};
+ awg_profile_update:'В разделе «Устройства» скачайте новый .conf или откройте QR и замените профиль в приложении. Для домашнего шлюза примените профиль на VM.',
+ xray_available:'Обновите подписку Xray в приложении или выпустите её в разделе «Устройства».',
+ outage:'Несколько проверок VPN подряд не прошли. Подробности в карточке сервера.',
+ management:'Не удаётся проверить сервер по SSH. Работа самого VPN не подтверждена и не опровергнута.',
+ recovery:'Проверка туннеля, DNS и HTTPS снова проходит успешно.',
+ reminder:'Доступен новый основной сервер. Перевыпустите профили устройств и импортируйте их в AmneziaWG.',
+ test:'Тестовое уведомление Củ Chi.',
+ job_failed:'Изменение VPN не удалось применить после повторных попыток. Проверьте задания сервера или домашнего шлюза.'};
 const noticeTitles={
  host_offline:'Проверка сервера не проходит',
  host_recovered:'Сервер снова отвечает',
@@ -78,8 +85,9 @@ function noticeMessage(n){
   return [service+' · Выход через WARP подтверждён','Две проверки подряд прошли успешно.'];
  }
 }
+const adminNoticeKinds=new Set(['management','job_failed','host_offline','host_recovered','outage','recovery','warp_offline','warp_recovered','warp_reconnect_failed']);
 function noticeServer(n){
- return adminView()&&n.server_id&&['management','job_failed','host_offline','host_recovered','outage','recovery','warp_offline','warp_recovered','warp_reconnect_failed'].includes(n.kind);
+ return adminView()&&n.server_id&&adminNoticeKinds.has(n.kind);
 }
 async function openNotice(n){
  if(n.gateway_id)return changeView('gateways');
@@ -117,13 +125,22 @@ function noticeCard(n){
  card.append(controls);
  return card;
 }
+const pushFields=['outages','recovery','reminders','operations'];
+const canSetPushField=key=>key==='reminders'||adminView();
 async function loadNotifications(){
+ const form=$('#push-preferences'),save=$('button[type=submit]',form);
+ save.disabled=true;
  const [items]=await Promise.all([api('/api/notifications'),updateNoticeCount()]);
  const box=$('#notifications');box.replaceChildren();
- if(!items.length)box.append(node('div','empty-state','Уведомлений пока нет'));
- for(const n of items)box.append(noticeCard(n));
+ for(const n of items)if(adminView()||!adminNoticeKinds.has(n.kind))box.append(noticeCard(n));
+ if(!box.childElementCount)box.append(node('div','empty-state','Уведомлений пока нет'));
  const config=await api('/api/push');pushPublicKey=config.public_key;
- for(const [key,value]of Object.entries(config.preferences))$('#push-preferences').elements[key].checked=value;
+ for(const key of pushFields){
+  const field=form.elements[key];
+  field.disabled=!canSetPushField(key);
+  field.checked=!field.disabled&&config.preferences?.[key]===true;
+ }
+ save.disabled=false;
  await showPushState();
 }
 async function getPushRegistration(){if(!('serviceWorker'in navigator)||!('PushManager'in window))return null;if(!pushRegistration)pushRegistration=await navigator.serviceWorker.register('/sw.js',{scope:'/'});return navigator.serviceWorker.ready;}
@@ -160,7 +177,15 @@ async function disablePush(){const reg=await getPushRegistration(),sub=await reg
 for(const id of ['enable-push','renew-push'])$('#'+id).addEventListener('click',()=>enablePush().catch(e=>notify(e.message)));
 $('#disable-push').addEventListener('click',()=>disablePush().catch(e=>notify(e.message)));
 $('#test-push').addEventListener('click',async()=>{try{const reg=await getPushRegistration(),sub=await reg?.pushManager.getSubscription();if(!sub)throw new Error('Сначала подключите этот браузер');await api('/api/push/test',{method:'POST',body:JSON.stringify({endpoint:sub.endpoint})});notify('Тест запрошен. Повторные нажатия в течение минуты объединяются.');await loadNotifications();}catch(e){notify(e.message);}});
-$('#push-preferences').addEventListener('submit',async e=>{e.preventDefault();const p={};for(const key of ['outages','recovery','reminders','operations'])p[key]=e.target.elements[key].checked;try{await api('/api/push/preferences',{method:'PUT',body:JSON.stringify(p)});notify('Настройки уведомлений сохранены');}catch(err){notify(err.message);}});
+$('#push-preferences').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const prefs={};
+ for(const key of pushFields)if(canSetPushField(key))prefs[key]=e.target.elements[key].checked;
+ try{
+  await api('/api/push/preferences',{method:'PUT',body:JSON.stringify(prefs)});
+  notify('Настройки уведомлений сохранены');
+ }catch(err){notify(err.message);}
+});
 $('#preview-reminders').addEventListener('click',async()=>{try{const users=await api('/api/admin/reminders');reminderRequestID=crypto.randomUUID();$('#reminder-audience').textContent=users.length?users.map(u=>u.username).join(', '):'Все действующие профили используют основной сервер.';$('#send-reminders').hidden=!users.length;$('#send-reminders').textContent=`Напомнить пользователям (${users.length})`;}catch(e){notify(e.message);}});
 $('#send-reminders').addEventListener('click',async()=>{const b=$('#send-reminders');if(!reminderRequestID)return;b.disabled=true;$('#preview-reminders').disabled=true;try{const result=await api('/api/admin/reminders',{method:'POST',body:JSON.stringify({request_id:reminderRequestID})});reminderRequestID='';notify(`Создано напоминаний: ${result.created}.`);b.hidden=true;await loadNotifications();}catch(e){notify(e.message);}finally{b.disabled=false;$('#preview-reminders').disabled=false;}});
 setInterval(()=>{if(state.me&&!document.hidden)updateNoticeCount().catch(()=>{});},60000);

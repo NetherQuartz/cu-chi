@@ -7,7 +7,7 @@
 | Host observation | Pinned SSH from the NAS, host counters and service status | Administrators |
 | Xray service | Ownership and running state of the managed Xray container, plus the site container for XHTTP | Administrators |
 | Public XHTTP website | NAS DNS comparison and HTTPS to the configured public IPv4 with certificate verification | Administrators |
-| AmneziaWG probe | Temporary peer on the VPS, tunnel, DNS and HTTPS egress | Administrators and affected profile owners |
+| AmneziaWG probe | Temporary peer on the VPS, tunnel, DNS and HTTPS egress | Administrators receive alerts. Affected owners can see status in the portal |
 | XHTTP WARP | Technical VLESS client through the live site, Cloudflare trace, DNS and HTTPS | Administrators |
 | Peer handshake | Last observed AmneziaWG handshake | Owner and administrators |
 
@@ -42,7 +42,7 @@ An active server is the main AWG server, a server with a desired ready AWG peer,
 
 The separate AWG synthetic probe runs about every two minutes with WARP and every five minutes with direct egress on an active, reconciled, idle AWG server. It uses the pinned SSH worker, a temporary peer, the installed image and a separate namespace for DNS and HTTPS. A generation check, remote lock and synthetic public-key journal protect concurrent work and recover interrupted cleanup. A recent SSH collection failure defers this additional SSH attempt. Three repeated failures of one category open a probe incident. Two successful probes close it. A gap over 15 minutes resets the consecutive counts.
 
-Confirmed AWG egress failure targets administrators and owners of desired profiles on that server. Management, pin and configuration failures target administrators only. A later confirmed egress failure can escalate a management incident. Sleeping devices never trigger incidents. The UI offers an hour of maintenance, and the API supports up to one day.
+Only administrators receive failure and recovery notices for the AWG probe, including direct and WARP egress. Profile owners can still check VPN status in the portal. A later confirmed egress failure can escalate a management incident. Sleeping devices never trigger incidents. The UI offers an hour of maintenance, and the API supports up to one day.
 
 ## Verifying WARP
 
@@ -56,7 +56,7 @@ The expanded administrator view shows which of Google, Apple and AWS passed, the
 
 Three consecutive failures in the same category open one incident. Two good checks clear it. A skip, maintenance or a gap over 15 minutes resets the streak. Work in progress and recent failed SSH collection can delay checks. SSH outages have a separate host alert.
 
-XHTTP alerts and reconnect errors go to administrators. VPN failures follow the outages preference, technical errors follow operations. AWG keeps its usual VPN alerts for affected profile owners and adds recovery details for administrators only. Recovery pushes require the recovery preference and a previously accepted alert on that subscription. Browser acceptance does not prove display.
+WARP alerts, reconnect errors and recovery notices on both protocols go to administrators. VPN failures follow the outages preference and technical errors follow operations. WARP recovery pushes require the recovery preference and a previously accepted alert on that subscription. Browser acceptance does not prove display.
 
 ## Reading the graphs
 
@@ -69,6 +69,8 @@ The graph uses local browser time. Hover, touch or focus the chart and use the a
 Peer RX on the server is upload from the device, and peer TX is download to the device. Host interface totals include unrelated traffic. Xray per-device accounting is unavailable. A gateway represents its routed LAN. The first sample of a peer or a reset starts a baseline. Duplicate samples cannot add traffic. After a collection gap a measured delta can land in the next interval. Total bytes may be undercounted after a reset. Lifetime pair totals survive rotation, server migration, profile revocation, device deletion and detailed sample expiry. Owners see only their own rows. Administrator-entered location and server names remain available for historical data.
 
 ## Inbox and delivery
+
+Ordinary users receive profile reminders, AWG profile updates, Xray availability notices and self-tests. Only administrators receive automated incident notices. The inbox, unread counter, read actions and push worker use the same event list. The worker checks the role both when queueing and when claiming a delivery. This also suppresses old pending alerts for ordinary users. Messages accepted by a browser push provider before the update cannot be recalled.
 
 The inbox retains 90 days and displays the most recent 100 events. Preferences affect Web Push. Manual profile reminders preview the outstanding recipients and check them again when sending. Every explicit send has its own request ID, idempotent for 90 days. There is no daily limit. Xray publication and AWG connection changes have their own notification types.
 

@@ -63,16 +63,15 @@ func TestAWGWarpHealthAndPushAudience(t *testing.T) {
 	}
 	notice := func(kind string, count int) {
 		t.Helper()
-		for _, who := range []identity{admin, user} {
-			op := ""
-			if who.user.Role == "admin" {
-				op = "warp_awg"
-			}
-			items, err := a.db.Inbox(ctx, who.user)
-			check(err)
-			if len(items) != count || items[0].Kind != kind || items[0].Operation != op {
-				t.Fatalf("unexpected %s inbox: %+v", who.user.Role, items)
-			}
+		items, err := a.db.Inbox(ctx, admin.user)
+		check(err)
+		if len(items) != count || items[0].Kind != kind || items[0].Operation != "warp_awg" {
+			t.Fatalf("unexpected administrator inbox: %+v", items)
+		}
+		items, err = a.db.Inbox(ctx, user.user)
+		check(err)
+		if len(items) != 0 {
+			t.Fatalf("ordinary profile owner received %s", kind)
 		}
 	}
 	save("data")
@@ -91,19 +90,18 @@ func TestAWGWarpHealthAndPushAudience(t *testing.T) {
 	}
 	check(a.db.FinishPush(ctx, accepted, 201, false))
 
-	// A demoted administrator still owns a profile and should receive the
-	// ordinary family notification without server labels or operation.
+	// A profile must not grant access after the administrator loses the role.
 	_, err = a.db.Pool.Exec(ctx, "UPDATE users SET role='user' WHERE id=$1", admin.user.ID)
 	check(err)
 	items, err := a.db.Inbox(ctx, store.User{ID: admin.user.ID, Role: "user"})
 	check(err)
-	if len(items) != 1 || items[0].Operation != "" || items[0].ServerName != "" || items[0].ServerID != "" {
-		t.Fatal("administrator-only context remained in the inbox after demotion")
+	if len(items) != 0 {
+		t.Fatal("administrator alert remained in the inbox after demotion")
 	}
 	second, err := a.db.ClaimPush(ctx)
 	check(err)
-	if !second.Eligible || second.Kind != "outage" || second.Operation != "" || second.ServerName != "" {
-		t.Fatal("AWG outage after demotion was missing or exposed privileged details")
+	if second.Eligible || second.Kind != "outage" || second.Operation != "" || second.ServerName != "" {
+		t.Fatal("AWG outage or privileged details survived demotion")
 	}
 	check(a.db.FinishPush(ctx, second, 0, true))
 	_, err = a.db.Pool.Exec(ctx, "UPDATE users SET role='admin' WHERE id=$1", admin.user.ID)
@@ -128,15 +126,19 @@ func TestAWGWarpHealthAndPushAudience(t *testing.T) {
 
 func TestAWGWarpPushRechecksRouteAndMaintenance(t *testing.T) {
 	for _, kind := range []string{"outage", "recovery"} {
-		for _, change := range []string{"direct", "maintenance"} {
+		for _, change := range []string{"direct", "maintenance", "demotion"} {
 			t.Run(kind+"/"+change, func(t *testing.T) {
-				a, admin, id, _, _ := vpnSetup(t)
+				a, admin, id, worker, _ := vpnSetup(t)
 				ctx := context.Background()
 				check := func(err error) {
 					t.Helper()
 					if err != nil {
 						t.Fatal(err)
 					}
+				}
+				if change == "demotion" {
+					issueFor(t, a, admin, deviceFor(t, a, admin, "Phone"))
+					applyJob(t, a, worker, "")
 				}
 				_, err := a.db.Pool.Exec(ctx, "UPDATE servers SET egress_mode='warp',applied_egress_mode='warp' WHERE id=$1", id)
 				check(err)
@@ -164,10 +166,13 @@ func TestAWGWarpPushRechecksRouteAndMaintenance(t *testing.T) {
 					probe("ok", 2)
 				}
 				// Leave the previous probe intact to isolate the send-time check.
-				if change == "direct" {
+				switch change {
+				case "direct":
 					_, err = a.db.Pool.Exec(ctx, "UPDATE servers SET egress_mode='direct',applied_egress_mode='direct' WHERE id=$1", id)
-				} else {
+				case "maintenance":
 					_, err = a.db.Pool.Exec(ctx, "UPDATE servers SET maintenance_until=now()+interval '1 hour' WHERE id=$1", id)
+				case "demotion":
+					_, err = a.db.Pool.Exec(ctx, "UPDATE users SET role='user' WHERE id=$1", admin.user.ID)
 				}
 				check(err)
 				job, err := a.db.ClaimPush(ctx)

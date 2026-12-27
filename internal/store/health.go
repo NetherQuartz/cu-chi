@@ -152,7 +152,10 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 	}
 	if incident != "" && successes >= 2 {
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
- SELECT n.user_id,$2,'recovery','info',$1,$3,CASE WHEN $4 AND n.operation IN ('warp_awg','warp_awg_failed') AND u.role='admin' THEN 'warp_awg' ELSE '' END FROM notifications n JOIN users u ON u.id=n.user_id WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role<>'denied' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident, expectWarp)
+ SELECT n.user_id,$2,'recovery','info',$1,$3,
+ CASE WHEN $4 AND n.operation IN ('warp_awg','warp_awg_failed') THEN 'warp_awg' ELSE '' END
+ FROM notifications n JOIN users u ON u.id=n.user_id
+ WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role='admin' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident, expectWarp)
 		if err != nil {
 			return err
 		}
@@ -177,7 +180,9 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 			severity = "critical"
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
- SELECT u.id,$2,$3,$4,$1,$5,CASE WHEN $6 AND $3='outage' AND u.role='admin' THEN CASE WHEN $7 THEN 'warp_awg_failed' ELSE 'warp_awg' END ELSE '' END FROM users u WHERE u.role='admin' OR (u.role='user' AND $3='outage' AND EXISTS(SELECT 1 FROM profiles p JOIN devices d ON d.id=p.device_id WHERE p.server_id=$1 AND p.desired AND d.user_id=u.id)) ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident, expectWarp, reconnectFailed)
+ SELECT id,$2,$3,$4,$1,$5,
+ CASE WHEN $6 AND $3='outage' THEN CASE WHEN $7 THEN 'warp_awg_failed' ELSE 'warp_awg' END ELSE '' END
+ FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident, expectWarp, reconnectFailed)
 		if err != nil {
 			return err
 		}
@@ -235,7 +240,10 @@ type Notification struct {
 	ReadAt     *time.Time `json:"read_at"`
 }
 
-const visibleNotice = `n.user_id=$1 AND ($2 OR n.kind NOT IN ('management','job_failed','host_offline','host_recovered','warp_offline','warp_recovered','warp_reconnect_failed'))`
+// Allow the same user-facing events in the inbox and in the push worker.
+// Older versions also stored operational alerts for profile owners.
+const userNotice = `n.kind IN ('reminder','awg_profile_update','xray_available','test')`
+const visibleNotice = `n.user_id=$1 AND ($2 OR ` + userNotice + `)`
 
 func (s *Store) UnreadCount(ctx context.Context, u User) (int, error) {
 	var count int
