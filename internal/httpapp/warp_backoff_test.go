@@ -231,3 +231,31 @@ func TestWarpRetryFences(t *testing.T) {
 		})
 	}
 }
+
+func TestWarpProbeAfterPanelRollback(t *testing.T) {
+	a, admin, target := warpTestNode(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	good := egress.WarpCheck{Result: "ok", Tested: 3, Passed: 3, Controls: []string{"google", "apple", "aws"}}
+	if err := a.db.SaveXrayWarpDetails(ctx, target, at, good); err != nil {
+		t.Fatal(err)
+	}
+	// The 028 worker knows the counts but does not write controls. Exercise
+	// both a changed count and a later sample with the same count.
+	for _, passed := range []int{1, 3} {
+		_, err := a.db.Pool.Exec(ctx, `UPDATE warp_watch SET checked_at=checked_at+interval '1 minute',
+ result=CASE WHEN $1::smallint=3 THEN 'ok' ELSE 'partial' END,passed=$1,tested=3`, passed)
+		if err != nil {
+			t.Fatal("older worker could not save a probe", err)
+		}
+		if h := watchHealth(t, a, admin); h.Passed != passed || h.Controls != nil {
+			t.Fatal("reported stale per-site details", h)
+		}
+	}
+	if err := a.db.SaveXrayWarpDetails(ctx, target, at.Add(3*time.Minute), good); err != nil {
+		t.Fatal(err)
+	}
+	if h := watchHealth(t, a, admin); !slices.Equal(h.Controls, good.Controls) {
+		t.Fatal("new worker lost controls", h)
+	}
+}

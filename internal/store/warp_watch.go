@@ -47,8 +47,9 @@ type WarpRecovery struct {
 // one service, never a promise that all destinations observe the same exit.
 const warpProjection = `CASE WHEN $2 AND w.server_id IS NOT NULL THEN jsonb_build_object(
  'checked_at',w.checked_at,'result',w.result,'passed',w.passed,'tested',w.tested,
- 'controls',w.controls,'last_failure',w.last_failure,'auto_attempts',w.auto_attempts,'retry_at',w.retry_at,
- 'retry_limited',w.retry_at IS NOT NULL AND COALESCE(w.auto_starts[6]>now()-interval '1 hour',false),
+ 'controls',CASE WHEN w.details_at=w.checked_at THEN w.controls END,'last_failure',w.last_failure,
+ 'auto_attempts',w.auto_attempts,'retry_at',CASE WHEN w.details_at=w.checked_at THEN w.retry_at END,
+ 'retry_limited',w.details_at IS NOT DISTINCT FROM w.checked_at AND w.retry_at IS NOT NULL AND COALESCE(w.auto_starts[6]>now()-interval '1 hour',false),
  'trace_ip',host(w.trace_ip),'external_ip',host(w.external_ip),
  'reconnect_state',w.state,'reconnect_error',w.reconnect_error,'reconnect_at',w.requested_at,'attempts',w.attempts,'automatic',w.automatic,
  'next_allowed_at',CASE WHEN w.started_at>now()-interval '1 minute' THEN w.started_at+interval '1 minute' END,
@@ -212,7 +213,7 @@ func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int6
 	}
 	_, err = tx.Exec(ctx, `UPDATE warp_watch SET revision=$3,checked_at=$4,result=$5,passed=$6,tested=$7,
  trace_ip=NULLIF($8,'')::inet,external_ip=NULLIF($9,'')::inet,auto_locked=$10,bad_count=LEAST($11,1000),
- next_check=$12,state=$13,reconnect_error=$14,retry_at=$15,auto_attempts=$16,controls=$17,
+ next_check=$12,state=$13,reconnect_error=$14,retry_at=$15,auto_attempts=$16,controls=$17,details_at=$4,
  last_failure=CASE WHEN $7::smallint=3 AND $5 IN ('off','partial','data') THEN
  jsonb_build_object('checked_at',$4::timestamptz,'result',$5::text,'passed',$6::smallint,'tested',$7::smallint,'controls',$17::text[])
  ELSE last_failure END
