@@ -363,7 +363,62 @@ async function run(browser,width,role,colorScheme){
   assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
   if(process.env.CUCHI_SCREENSHOTS)await tools.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-recovered-'+width+'.png')});
   assert.equal(await reconnect(x).isEnabled(),true);
+  const diagnostics={
+   cause:'healthy',dns:{'1.1.1.1':'timeout','1.0.0.1':'ok','8.8.8.8':'ok'},
+   https:{trace:'timeout',trace_alt:'ok',numeric:'ok',apple:'ok',google:'http_403',aws:'ok'},
+   metrics:{rx_bytes:2**35,tx_bytes:2**30,udp_in_errors:0,udp_buffer_errors:0,rx_dropped:123,tx_dropped:0}
+  };
+  const prior={...failure,checked_at:at(2),diagnostics:{cause:'dns',
+   dns:{'1.1.1.1':'timeout','1.0.0.1':'timeout','8.8.8.8':'invalid'},
+   https:{trace:'timeout',trace_alt:'timeout',numeric:'ok',apple:'dns',google:'dns',aws:'dns'}}};
+  const older={...failure,checked_at:at(3),diagnostics:{cause:'transport',https:{numeric:'connect',trace:'timeout'}}};
+  Object.assign(xrayHealth.warp,{diagnostics,last_failure:prior,recent_failures:[prior,older]});
+  Object.assign(awgHealth.warp,{diagnostics:{...diagnostics,metrics:{...diagnostics.metrics,handshake_age_seconds:0}},
+   tested:3,passed:3,controls:['apple','aws','google']});
+  await reload();
+  assert.match(await checks.last().innerText(),/DNS · 2 из 3/);
+  const panel=tools.locator('.warp-diagnostics'),historyRows=panel.locator('.warp-failure');
+  await panel.locator(':scope > summary').click();
+  assert.match(await panel.innerText(),/8\.8\.8\.8/);
+  assert.match(await panel.innerText(),/HTTP 403/);
+  assert.match(await panel.innerText(),/Google по IP/);
+  assert.match(await panel.innerText(),/Счётчики контейнера Xray/);
+  assert.doesNotMatch(await panel.innerText(),/WireGuard/);
+  assert.equal(await previous.count(),0);
+  assert.equal(await historyRows.count(),2);
+  assert.equal(await historyRows.first().locator('time').getAttribute('datetime'),at(2));
+  assert.match(await historyRows.last().innerText(),/Туннель не отвечает/);
+  await historyRows.first().locator('summary').click();
+  assert.match(await historyRows.first().innerText(),/Сбой DNS/);
+  assert.match(await historyRows.first().innerText(),/Ошибка DNS/);
+  assert.doesNotMatch(await historyRows.first().innerText(),/Счётчики/);
+  assert.equal(await tools.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+  diagnostics.metrics.rx_bytes=2**36;
+  await reload();
+  assert.match(await panel.innerText(),/64 ГиБ/);
+  assert.equal(await historyRows.first().locator('.warp-measurements').isVisible(),true);
+  if(process.env.CUCHI_SCREENSHOTS)await panel.screenshot({path:path.join(process.env.CUCHI_SCREENSHOTS,'warp-diagnostics-'+width+'.png')});
+  Object.assign(xrayHealth.warp,prior,{recent_failures:[prior,older]});
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Сбой DNS/);
+  assert.match(await xrayStatus.innerText(),/Cloudflare не подтвердил выход/);
+  assert.equal(await historyRows.count(),1);
+  assert.equal(await panel.locator(':scope > .warp-measurements').isVisible(),true);
+  assert.match(await panel.innerText(),/автоматически не перезапускается/);
+  assert.match(await checks.last().innerText(),/DNS · 0 из 3/);
+  Object.assign(xrayHealth.warp,older,{recent_failures:[older]});
+  await reload();
+  assert.match(await xrayStatus.innerText(),/Туннель не отвечает/);
+  assert.doesNotMatch(await panel.innerText(),/автоматически не перезапускается/);
+  assert.equal(await historyRows.count(),0);
+  await panel.locator(':scope > summary').click();
   await a.locator('.server-settings > summary').click();
+  const awgDiagnostics=a.locator('.warp-diagnostics');
+  await awgDiagnostics.locator('summary').click();
+  assert.match(await awgDiagnostics.innerText(),/Счётчики AmneziaWG/);
+  assert.match(await awgDiagnostics.innerText(),/Получено \(WG\)/);
+  assert.match(await awgDiagnostics.innerText(),/WireGuard · 0 с/);
+  assert.equal(await awgDiagnostics.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
   await reconnect(a).click();
   assert.match(await warpDialog.innerText(),/Север.*AmneziaWG/);
   await confirm.click();

@@ -52,7 +52,8 @@ egress=$1
 nsenter() {
  [[ "$*" == *"--socks5-hostname 127.0.0.1:1080"* ]] || return 1
  case "${!#}" in
- https://1.1.1.1/cdn-cgi/trace) [[ $egress == warp ]] || return 1; printf '%s\n' "$trace_result";;
+ https://1.0.0.1/cdn-cgi/trace) [[ $egress == warp ]] || return 1; printf '%s\n' warp=on;;
+ https://1.1.1.1/cdn-cgi/trace) [[ $egress == warp && $trace_result != down ]] || return 1; printf '%s\n' "$trace_result";;
  https://example.org/) [[ $web_result == ok ]];;
  *) return 1;;
  esac
@@ -66,7 +67,7 @@ check_egress() {` + check + "\ncheck_egress"
 	}{
 		{"direct", "", "ok", true}, {"warp", "warp=on", "ok", true}, {"warp", "warp=plus", "ok", true},
 		{"warp", "warp=on", "failed", false}, {"warp", "warp=off", "ok", false}, {"warp", "notwarp=on", "ok", false},
-		{"warp", "warp=online", "ok", false}, {"warp", "", "ok", false},
+		{"warp", "down", "ok", true}, {"warp", "warp=online", "ok", false}, {"warp", "", "ok", false},
 	} {
 		out, err := exec.Command("bash", "-c", script, "--", tt.mode, tt.trace, tt.web).CombinedOutput()
 		if (err == nil) != tt.pass || len(out) != 0 {

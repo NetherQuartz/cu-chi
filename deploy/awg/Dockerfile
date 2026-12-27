@@ -22,6 +22,7 @@ COPY deploy/awg/egress.sh /usr/local/bin/cuchi-egress
 COPY --from=build /src/go/LICENSE /usr/share/licenses/amneziawg-go/LICENSE
 COPY --from=build /src/tools/COPYING /usr/share/licenses/amneziawg-tools/COPYING
 COPY deploy/awg/entrypoint.sh /usr/local/bin/cuchi-awg
+COPY deploy/awg/uplink-check.sh /usr/local/lib/cuchi-uplink-check.sh
 COPY deploy/awg/probe.sh /usr/local/bin/cuchi-probe
 ENTRYPOINT ["/usr/local/bin/cuchi-awg"]
 

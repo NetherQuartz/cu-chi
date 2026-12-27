@@ -61,6 +61,82 @@ function openWarpHistory(server,check){
  dialog.showModal();
  dialog.scrollTop=0;
 }
+const warpResolvers=['1.1.1.1','1.0.0.1','8.8.8.8'];
+const warpTargets={trace:'WARP · 1.1.1.1',trace_alt:'WARP · 1.0.0.1',numeric:'Google по IP',google:'Google',apple:'Apple',aws:'AWS'};
+function warpOutcome(value){
+ if(/^http_[1-5]\d\d$/.test(value))return 'HTTP '+value.slice(5);
+ return ({
+  ok:'Успешно',off:'Без WARP',timeout:'Тайм-аут',dns:'Ошибка DNS',connect:'Нет связи',
+  tls:'Ошибка TLS',invalid:'Неверный ответ',proxy:'Ошибка прокси'
+ })[value]||'Нет данных';
+}
+function warpMeasurements(diagnostics,protocol){
+ const grid=node('div','warp-measurements');
+ function group(title){
+  const section=node('section'),list=node('dl');
+  section.append(node('strong','',title),list);
+  grid.append(section);
+  return (key,value,warning=false)=>list.append(node('dt','',key),node('dd',warning?'host-warning':'',value));
+ }
+ const dns=group('DNS · UDP');
+ for(const address of warpResolvers){
+  const value=diagnostics.dns?.[address];
+  dns(address,warpOutcome(value),value&&value!=='ok');
+ }
+ const https=group('HTTPS');
+ for(const [key,label] of Object.entries(warpTargets)){
+  const value=diagnostics.https?.[key];
+  https(label,warpOutcome(value),value&&value!=='ok');
+ }
+ const m=diagnostics.metrics;
+ if(m){
+  // AWG bytes come from the WireGuard peer. Drops and UDP errors always
+  // refer to the runtime's network namespace, not to one connection.
+  const source=protocol==='awg'?' (WG)':'';
+  const counters=[
+   ['rx_bytes','Получено'+source,bytes],['tx_bytes','Отправлено'+source,bytes],
+   ['udp_in_errors','Ошибки приёма UDP'],['udp_buffer_errors','Переполнения буфера UDP'],
+   ['rx_dropped','Отброшено на входе'],['tx_dropped','Отброшено на выходе']
+  ].filter(([key])=>Number.isFinite(m[key]));
+  if(counters.length){
+   const section=group(protocol==='awg'?'Счётчики AmneziaWG':'Счётчики контейнера Xray');
+   for(const [key,label,format=countFormatter.format] of counters)section(label,format(m[key]));
+  }
+  if(protocol==='awg'&&Number.isFinite(m.handshake_age_seconds)){
+   const age=m.handshake_age_seconds;
+   grid.append(node('div','warp-handshake','С последнего рукопожатия WireGuard · '+countFormatter.format(age)+' с'));
+  }
+ }
+ return grid;
+}
+function warpDiagnostics(check){
+ const details=node('details','warp-diagnostics');
+ details.append(node('summary','','Диагностика WARP'));
+ if(check.diagnostics){
+  details.append(node('div','small','Проверка · '+dateLabel(check.checked_at)));
+  if(['dns','trace','services','uncertain'].includes(check.diagnostics.cause)){
+   details.append(node('div','small','При таком сбое WARP автоматически не перезапускается.'));
+  }
+  details.append(warpMeasurements(check.diagnostics,check.protocol));
+ }
+ // The current failed probe is already visible above. Older portal versions
+ // only supplied last_failure and had no detailed history.
+ const entries=(check.recent_failures||[]).filter(f=>f.checked_at&&Date.parse(f.checked_at)!==Date.parse(check.checked_at));
+ if(entries.length){
+  details.append(node('strong','','Предыдущие сбои'));
+  for(const sample of entries){
+   const item=node('details','warp-failure'),summary=node('summary');
+   const when=node('time','',dateLabel(sample.checked_at));
+   when.dateTime=sample.checked_at;
+   summary.append(when,' · '+(warpCauses[sample.diagnostics?.cause]||warpResults[sample.result]||'Нет данных'));
+   item.append(summary);
+   if(sample.diagnostics)item.append(warpMeasurements(sample.diagnostics,check.protocol));
+   else appendWarpControls(item,sample);
+   details.append(item);
+  }
+ }
+ return details;
+}
 function appendWarpControls(container,sample){
  if(sample.tested!==3||!Array.isArray(sample.controls))return;
  const list=node('ul','warp-controls');
@@ -70,6 +146,10 @@ function appendWarpControls(container,sample){
   const item=node('li',ok?'':'host-warning',(ok?'✓ ':'✕ ')+name);
   item.setAttribute('aria-label',name+' · '+(ok?'проверка прошла':'проверка не прошла'));
   list.append(item);
+ }
+ if(sample.diagnostics?.dns){
+  const count=warpResolvers.filter(ip=>sample.diagnostics.dns[ip]==='ok').length;
+  list.append(node('li',count===warpResolvers.length?'':'host-warning',`DNS · ${count} из ${warpResolvers.length}`));
  }
  container.append(list);
 }
@@ -107,7 +187,8 @@ function warpTools(server,xray,check,disabled){
  if(check.retry_at)retry.push('Проверка перед автоповтором · '+dateLabel(check.retry_at));
  if(retry.length)tools.append(node('p','small warp-retry',retry.join(' · ')));
  const last=check.last_failure;
- if(last?.checked_at&&last.checked_at!==check.checked_at){
+ if(check.diagnostics||check.recent_failures?.length)tools.append(warpDiagnostics(check));
+ if(last?.checked_at&&last.checked_at!==check.checked_at&&!check.recent_failures?.length){
   const previous=node('div','warp-last-failure small');
   const time=node('time','',dateLabel(last.checked_at));
   time.dateTime=last.checked_at;

@@ -53,8 +53,8 @@ func TestXHTTPWarpConfig(t *testing.T) {
 		t.Fatal("unexpected change to direct mode")
 	}
 	var outbounds []struct {
-		Protocol, Tag string
-		Settings      struct {
+		Protocol, Tag, TargetStrategy string
+		Settings                      struct {
 			NoKernelTun        bool
 			MTU                int
 			SecretKey          string
@@ -68,13 +68,13 @@ func TestXHTTPWarpConfig(t *testing.T) {
 	}
 	if json.Unmarshal(after["outbounds"], &outbounds) != nil || len(outbounds) != 2 ||
 		outbounds[0].Tag != "deny" || outbounds[0].Protocol != "blackhole" ||
-		outbounds[1].Tag != "warp" || outbounds[1].Protocol != "wireguard" {
+		outbounds[1].Tag != "warp" || outbounds[1].Protocol != "wireguard" || outbounds[1].TargetStrategy != "ForceIPv4" {
 		t.Fatal("only a default deny and a WireGuard outbound are allowed")
 	}
 	settings := outbounds[1].Settings
 	if !settings.NoKernelTun || settings.MTU != 1280 || settings.SecretKey != local.Private ||
 		!reflect.DeepEqual(settings.Address, []string{profile.Address}) ||
-		!reflect.DeepEqual(settings.RemoteDNS, []string{"1.1.1.1"}) || len(settings.Peers) != 1 {
+		!reflect.DeepEqual(settings.RemoteDNS, []string{"1.1.1.1", "1.0.0.1", "8.8.8.8"}) || len(settings.Peers) != 1 {
 		t.Fatal("unexpected tunnel settings")
 	}
 	peer := settings.Peers[0]
@@ -83,11 +83,12 @@ func TestXHTTPWarpConfig(t *testing.T) {
 		t.Fatal("unexpected WireGuard peer")
 	}
 	var dns struct {
-		Servers            []string
-		Tag, QueryStrategy string
+		Servers             []string
+		EnableParallelQuery bool
+		Tag, QueryStrategy  string
 	}
 	if json.Unmarshal(after["dns"], &dns) != nil || dns.QueryStrategy != "UseIPv4" || dns.Tag != "warp-dns" ||
-		!reflect.DeepEqual(dns.Servers, settings.RemoteDNS) {
+		!dns.EnableParallelQuery || !reflect.DeepEqual(dns.Servers, settings.RemoteDNS) {
 		t.Fatal("a resolver outside the tunnel was configured")
 	}
 	var routing struct {

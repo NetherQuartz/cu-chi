@@ -3,6 +3,7 @@ package deployer
 import (
 	_ "embed"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/NetherQuartz/cu-chi/internal/egress"
@@ -11,63 +12,107 @@ import (
 type WarpCheck = egress.WarpCheck
 
 // Request one extra byte over SSH to detect truncated reports.
-const warpReportLimit = 128
+const warpReportLimit = 640
 
 //go:embed warp_check.sh
 var warpChecks string
 
-// Only these short records may cross the SSH boundary. Ignore the order of
-// the four parallel requests, reject duplicate, missing or malformed records.
+//go:embed warp_metrics.sh
+var warpMetrics string
+
+func validHTTPOutcome(s string) bool {
+	switch s {
+	case "timeout", "dns", "connect", "tls", "invalid", "proxy":
+		return true
+	}
+	code, ok := strings.CutPrefix(s, "http_")
+	if !ok || len(code) != 3 || code[0] < '1' || code[0] > '5' {
+		return false
+	}
+	_, err := strconv.ParseUint(code, 10, 16)
+	return err == nil
+}
+
+// Order is immaterial. A missing, duplicated or unknown field invalidates
+// the entire sample rather than providing evidence for a restart.
 func warpEvidence(out string) WarpCheck {
 	invalid := WarpCheck{Result: "management"}
 	if len(out) > warpReportLimit {
 		return invalid
 	}
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 4 {
-		return invalid
-	}
-	fields := map[string]string{}
-	for _, line := range lines {
+	d := &egress.WarpDiagnostics{DNS: map[string]string{}, HTTPS: map[string]string{}, Metrics: map[string]uint64{}}
+	w := WarpCheck{Result: "data", Tested: 3, Controls: []string{}, Diagnostics: d}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		k, v, ok := strings.Cut(line, "=")
-		if !ok || v == "" || fields[k] != "" {
+		if !ok || v == "" {
 			return invalid
 		}
-		fields[k] = v
-	}
-	w := WarpCheck{Result: "data", Tested: 3, Controls: []string{}}
-	for _, name := range []string{"google", "apple"} {
-		switch fields[name] {
-		case "1":
-			w.Controls = append(w.Controls, name)
-		case "0":
+		switch k {
+		case "1.1.1.1", "1.0.0.1", "8.8.8.8":
+			if d.DNS[k] != "" {
+				return invalid
+			}
+			switch v {
+			case "ok", "timeout", "dns", "connect", "invalid", "proxy":
+				d.DNS[k] = v
+			default:
+				return invalid
+			}
+		case "trace", "trace_alt", "google", "apple", "aws", "numeric":
+			if d.HTTPS[k] != "" {
+				return invalid
+			}
+			switch {
+			case validHTTPOutcome(v):
+				d.HTTPS[k] = v
+			case k == "trace" || k == "trace_alt":
+				if v == "off" {
+					w.Result = "off"
+					d.HTTPS[k] = "off"
+				} else if warpAddress(v) {
+					if k == "trace" || w.TraceIP == "" {
+						w.TraceIP = v
+					}
+					d.HTTPS[k] = "ok"
+				} else {
+					return invalid
+				}
+			case k == "aws" && warpAddress(v):
+				w.ExternalIP = v
+				d.HTTPS[k] = "ok"
+			case k != "aws" && v == "ok":
+				d.HTTPS[k] = v
+			default:
+				return invalid
+			}
+		case "handshake_age_seconds", "rx_bytes", "tx_bytes", "udp_in_errors", "udp_buffer_errors", "rx_dropped", "tx_dropped":
+			val, err := strconv.ParseUint(v, 10, 64)
+			if _, dup := d.Metrics[k]; dup || err != nil {
+				return invalid
+			}
+			d.Metrics[k] = val
 		default:
 			return invalid
 		}
 	}
-	if aws := fields["aws"]; aws != "-" {
-		if !warpAddress(aws) {
-			return invalid
+	if len(d.DNS) != 3 || len(d.HTTPS) != 6 {
+		return invalid
+	}
+	for _, k := range []string{"google", "apple", "aws"} {
+		if d.HTTPS[k] == "ok" {
+			w.Controls = append(w.Controls, k)
 		}
-		w.ExternalIP = aws
-		w.Controls = append(w.Controls, "aws")
 	}
 	w.Passed = len(w.Controls)
-	switch trace := fields["trace"]; trace {
-	case "off":
-		w.Result = "off"
-		w.ExternalIP = ""
-	case "-":
-	default:
-		if !warpAddress(trace) {
-			return invalid
-		}
-		w.TraceIP = trace
+	if w.Result == "off" {
+		w.TraceIP, w.ExternalIP = "", ""
+	} else if w.TraceIP != "" {
 		w.Result = "partial"
 		if w.Passed >= 2 {
 			w.Result = "ok"
 		}
 	}
+	d.Cause = w.Cause()
 	return w
 }
 

@@ -24,7 +24,7 @@ func TestWarpAWGRecurringOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := egress.WarpCheck{Result: "ok", Tested: 3, Passed: 3, Controls: []string{"google", "apple", "aws"}, TraceIP: "192.0.2.1", ExternalIP: "192.0.2.2"}
-	bad := egress.WarpCheck{Result: "partial", Tested: 3, Passed: 1, Controls: []string{"aws"}, TraceIP: "192.0.2.1", ExternalIP: "192.0.2.2"}
+	bad := transportFailure()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	save := func(c egress.WarpCheck) *store.WarpHealth {
 		t.Helper()
@@ -54,7 +54,7 @@ func TestWarpAWGRecurringOutage(t *testing.T) {
 	save(bad)
 	attempt()
 	h := save(bad)
-	if h.Incident == "" || h.State != "failed" || h.AutoAttempts != 1 || h.RetryAt == nil || h.RetryLimited || !slices.Equal(h.Controls, []string{"aws"}) {
+	if h.Incident == "" || h.State != "failed" || h.AutoAttempts != 1 || h.RetryAt == nil || h.RetryLimited || h.Controls == nil || len(h.Controls) != 0 {
 		t.Fatal("no retry scheduled after failed verification", h)
 	}
 	if _, err := a.db.ClaimWarpReconnect(ctx); !errors.Is(err, pgx.ErrNoRows) {
@@ -69,7 +69,7 @@ func TestWarpAWGRecurringOutage(t *testing.T) {
 	}
 	attempt()
 	h = save(good)
-	if h.Incident == "" || h.AutoAttempts != 2 || !h.Automatic || h.LastFailure == nil || !slices.Equal(h.LastFailure.Controls, []string{"aws"}) || h.RetryAt != nil {
+	if h.Incident == "" || h.AutoAttempts != 2 || !h.Automatic || h.LastFailure == nil || h.LastFailure.Diagnostics.Cause != "transport" || len(h.LastFailure.Controls) != 0 || h.RetryAt != nil {
 		t.Fatal("unexpected first success", h)
 	}
 	if h = save(good); h.Incident != "" || h.AutoAttempts != 0 || h.State != "recovered" || h.Attempts != 2 {
@@ -85,7 +85,7 @@ func TestWarpRetryBackoff(t *testing.T) {
 	a, admin, target := warpTestNode(t)
 	ctx := t.Context()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	bad := egress.WarpCheck{Result: "data", Tested: 3, Passed: 0, Controls: []string{}}
+	bad := transportFailure()
 	sample := func(c egress.WarpCheck) *store.WarpHealth {
 		t.Helper()
 		at = at.Add(time.Millisecond)
@@ -147,7 +147,7 @@ func TestWarpRetryBackoff(t *testing.T) {
 }
 
 func TestWarpRetryFences(t *testing.T) {
-	for _, tc := range []string{"stale", "maintenance", "direct", "revision", "hourly", "technical", "transient", "healthy", "conflict", "manual"} {
+	for _, tc := range []string{"stale", "legacy", "dns", "maintenance", "direct", "revision", "hourly", "technical", "transient", "healthy", "conflict", "manual"} {
 		t.Run(tc, func(t *testing.T) {
 			a, admin, target := warpTestNode(t)
 			ctx := t.Context()
@@ -165,7 +165,7 @@ func TestWarpRetryFences(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			bad := egress.WarpCheck{Result: "partial", Tested: 3, Passed: 1, Controls: []string{"apple"}}
+			bad := transportFailure()
 			save(bad)
 			save(bad)
 			r, err := a.db.ClaimWarpReconnect(ctx)
@@ -204,6 +204,10 @@ func TestWarpRetryFences(t *testing.T) {
 				t.Fatal("expected queued retry", h)
 			}
 			switch tc {
+			case "legacy":
+				exec("UPDATE warp_watch SET diagnostics_at=NULL")
+			case "dns":
+				exec("UPDATE warp_watch SET diagnostics=jsonb_set(diagnostics,'{cause}','\"dns\"')")
 			case "stale":
 				exec("UPDATE warp_watch SET checked_at=now()-interval '2 minutes'")
 			case "maintenance":

@@ -131,13 +131,23 @@ inbound, = config["inbounds"]
 deny, warp = config["outbounds"]
 settings = warp["settings"]
 peer, = settings["peers"]
+# A NAS upgrade does not rewrite installed backends. Recognize both
+# generated forms, rejecting mixed policies and host DNS fallback.
+dns = {"servers": ["1.1.1.1"], "queryStrategy": "UseIPv4", "tag": "warp-dns"}
+if "targetStrategy" in warp:
+    if warp["targetStrategy"] != "ForceIPv4" or config["dns"]["enableParallelQuery"] is not True:
+        sys.exit(1)
+    dns.update(servers=["1.1.1.1", "1.0.0.1", "8.8.8.8"], enableParallelQuery=True)
+routing = {"domainStrategy": "IPOnDemand", "rules": [
+    {"type": "field", "inboundTag": ["warp-dns"], "outboundTag": "warp"},
+    {"type": "field", "ip": ["geoip:private", "::/0"], "outboundTag": "deny"},
+    {"type": "field", "ip": ["0.0.0.0/0"], "outboundTag": "warp"},
+]}
 if (inbound["protocol"] != "vless" or inbound["streamSettings"]["network"] != "xhttp" or
     deny != {"protocol": "blackhole", "tag": "deny"} or
     warp["protocol"] != "wireguard" or warp["tag"] != "warp" or
     settings["noKernelTun"] is not True or peer["allowedIPs"] != ["0.0.0.0/0"] or
-    settings["remoteDNS"] != ["1.1.1.1"] or config["dns"]["tag"] != "warp-dns" or
-    config["dns"]["servers"] != settings["remoteDNS"] or
-    [r["outboundTag"] for r in config["routing"]["rules"]] != ["warp", "deny", "warp"]):
+    settings["remoteDNS"] != dns["servers"] or config["dns"] != dns or config["routing"] != routing):
     sys.exit(1)
 PY
     # Xray owns the userspace WireGuard session. Restart only its validated

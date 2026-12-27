@@ -5,9 +5,10 @@ set -eu
 # tunnel-only policy table. Failure marks unhealthy and never enables WAN.
 address=$(cat /run/uplink-address)
 address=${address%/*}
-if ! dig -b "$address" @1.1.1.1 example.com A +short +time=3 +tries=1 2>/dev/null | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+. /usr/local/lib/cuchi-uplink-check.sh
+if ! uplink_dns "$address"; then
  echo CUCHI_ERROR_gateway_dns_failed; exit 1
 fi
-if ! curl --interface "$address" --fail --silent --show-error --connect-timeout 3 --max-time 8 https://1.1.1.1/cdn-cgi/trace >/dev/null 2>&1; then
+if ! uplink_https "$address" direct; then
  echo CUCHI_ERROR_gateway_https_failed; exit 1
 fi

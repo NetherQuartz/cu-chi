@@ -59,6 +59,8 @@ jobs:
       - name: Verify database backup and restore
         run: sh deploy/backup/test.sh
   runtime:
+    env:
+      WARP_CHECK_PYTHON_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -117,7 +119,6 @@ jobs:
         env:
           WARP_TEST_IMAGE: cuchi-awg:test
           AWG_TEST_EGRESS: "true"
-          WARP_CHECK_PYTHON_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
         run: |
           go test -v -count=1 ./internal/egress
           docker pull "$WARP_CHECK_PYTHON_IMAGE"

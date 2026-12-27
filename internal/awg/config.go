@@ -16,6 +16,9 @@ const ToolsVersion = "3.1.20260812"
 const Network = "10.66.0.0/16"
 const ProbeAddress = "10.66.255.254"
 
+// Keep different providers in the first two slots for clients with a DNS limit.
+const ClientDNS = "1.1.1.1, 8.8.8.8, 1.0.0.1"
+
 type Keys struct {
 	Private string `json:"private"`
 	Public  string `json:"public"`
@@ -87,7 +90,7 @@ func (s Settings) Client(k Keys, address, endpoint string, port int, signature s
 	if signature != "" {
 		parameters += "I1 = " + signature + "\n"
 	}
-	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 100\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 22-30\n", k.Private, address, parameters, s.Keys.Public, k.PSK, net.JoinHostPort(endpoint, fmt.Sprint(port)))
+	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 100\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 22-30\n", k.Private, address, ClientDNS, parameters, s.Keys.Public, k.PSK, net.JoinHostPort(endpoint, fmt.Sprint(port)))
 }
 
 // Probe is an awg setconf file: routing is installed by the probe container.

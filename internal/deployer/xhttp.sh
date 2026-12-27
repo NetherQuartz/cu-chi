@@ -125,7 +125,7 @@ fi
 # certificate verification, even for the first boot.
 ready=false
 for _ in {1..60}; do
-    if curl --noproxy '*' --resolve "$domain:443:127.0.0.1" --silent --fail --max-time 4 \
+    if curl -q --noproxy '*' --resolve "$domain:443:127.0.0.1" --silent --fail --max-time 4 \
         "https://$domain/" -o "$stage/check.html"; then
         cmp -s "$web/index.html" "$stage/check.html" || fail xhttp_site_failed
         ready=true
@@ -145,9 +145,10 @@ pid=$(docker inspect -f '{{.State.Pid}}' "$site")
 # actual public egress through the same XHTTP client before committing.
 check_egress() {
     local trace
-    local -a proxy=(nsenter -n -t "$pid" curl --noproxy '' --socks5-hostname 127.0.0.1:1080 --fail --silent --max-time 10)
+    local -a proxy=(nsenter -n -t "$pid" curl -q --noproxy '' --socks5-hostname 127.0.0.1:1080 --fail --silent --max-time 10)
     if [[ $egress == warp ]]; then
-        trace=$("${proxy[@]}" --max-filesize 4096 https://1.1.1.1/cdn-cgi/trace) || return 1
+        trace=$("${proxy[@]}" --max-time 5 --max-filesize 4096 https://1.1.1.1/cdn-cgi/trace) ||
+            trace=$("${proxy[@]}" --max-time 5 --max-filesize 4096 https://1.0.0.1/cdn-cgi/trace) || return 1
         grep -Eq '^warp=(on|plus)$' <<<"$trace" || return 1
     fi
     "${proxy[@]}" https://example.org/ >/dev/null

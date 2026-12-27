@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +57,7 @@ func TestWarpCheckAWGClient(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fixtureTLS(t, dir, "checkip.amazonaws.com", "www.apple.com", "connectivitycheck.gstatic.com", "1.1.1.1")
+	fixtureTLS(t, dir, "checkip.amazonaws.com", "www.apple.com", "connectivitycheck.gstatic.com", "1.1.1.1", "1.0.0.1", "8.8.8.8")
 	settings, keys := awg.NewSettings(), awg.NewKeys()
 	write("awg0.conf", settings.Server([]awg.Peer{{Public: keys.Public, PSK: keys.PSK, Address: awg.ProbeAddress}}))
 	write("probe.conf", settings.Probe(keys))
@@ -66,31 +65,35 @@ func TestWarpCheckAWGClient(t *testing.T) {
 	base := []string{"run", "--pull=never", "--network", prefix, "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--read-only", "--tmpfs", "/run", "--tmpfs", "/tmp", "-v", dir + ":/config:ro"}
 	run(append(base, "-d", "--name", service, "--network-alias", "cuchi-awg", image)...)
 	run("exec", service, "sh", "-ec", `for n in $(seq 1 50); do
-        [ ! -f /run/cuchi-ready ] || exec ip addr add 1.1.1.1/32 dev awg0
+        if [ -f /run/cuchi-ready ]; then
+            for addr in 1.1.1.1 1.0.0.1 8.8.8.8; do ip addr add "$addr/32" dev awg0; done
+            exit 0
+        fi
         sleep 0.1
     done
     exit 1`)
 	write("control.py", `import http.server, socket, ssl, threading
-sock=socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.bind(("1.1.1.1",53))
-def dns():
+def dns(addr):
+    sock=socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((addr,53))
     while True:
         packet, src=sock.recvfrom(1024)
         if src[0]!="10.66.255.254": continue
         question=packet[12:packet.index(b"\x00",12)+5]
-        reply=packet[:2]+bytes.fromhex("81800001000100000000")+question+bytes.fromhex("c00c000100010000003c000401010101")
+        reply=packet[:2]+bytes.fromhex("81800001000100000000")+question+bytes.fromhex("c00c000100010000003c000408080808")
         sock.sendto(reply,src)
-threading.Thread(target=dns,daemon=True).start()
+for ip in ("1.1.1.1","1.0.0.1","8.8.8.8"):
+    threading.Thread(target=dns,args=(ip,),daemon=True).start()
 class Control(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.client_address[0]!="10.66.255.254": self.send_error(403);return
-        body={"/cdn-cgi/trace":b"ip=192.0.2.14\nwarp=on\n", "/":b"198.51.100.11\n",
+        body={"/resolve?name=example.com&type=A":b"ok","/cdn-cgi/trace":b"ip=192.0.2.14\nwarp=on\n", "/":b"198.51.100.11\n",
               "/library/test/success.html":b"<body>Success</body>","/generate_204":b""}[self.path]
         self.send_response(200 if body else 204)
         if body: self.send_header("Content-Length",str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-httpd=http.server.ThreadingHTTPServer(("1.1.1.1",443),Control)
+httpd=http.server.ThreadingHTTPServer(("0.0.0.0",443),Control)
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain("/config/site.pem","/config/site.key")
 httpd.socket=ctx.wrap_socket(httpd.socket,server_side=True)
@@ -103,9 +106,43 @@ httpd.serve_forever()
         sleep 0.1
     done
     exit 1`)
-	out := run(append(base, "--rm", "--log-driver", "none", "--name", prefix+"-probe", "--entrypoint", "/bin/sh", image, "/config/warp-check.sh")...)
-	want := WarpCheck{Result: "ok", Passed: 3, Tested: 3, TraceIP: "192.0.2.14", ExternalIP: "198.51.100.11", Controls: []string{"google", "apple", "aws"}}
-	if got := warpEvidence(out); !reflect.DeepEqual(got, want) {
-		t.Fatalf("incomplete tunneled controls: %+v", got)
+	probe := func(result, cause string, passed int) WarpCheck {
+		t.Helper()
+		out := run(append(base, "--rm", "--log-driver", "none", "--name", prefix+"-probe", "--entrypoint", "/bin/sh", image, "/config/warp-check.sh")...)
+		got := warpEvidence(out)
+		if got.Result != result || got.Tested != 3 || got.Passed != passed || got.Diagnostics == nil || got.Diagnostics.Cause != cause {
+			t.Fatalf("want %s/%s/%d, got %+v (%q)", result, cause, passed, got, out)
+		}
+		return got
 	}
+	good := probe("ok", "healthy", 3)
+	if good.TraceIP != "192.0.2.14" || good.ExternalIP != "198.51.100.11" || good.Diagnostics.HTTPS["numeric"] != "ok" {
+		t.Fatal(good)
+	}
+	for _, v := range good.Diagnostics.DNS {
+		if v != "ok" {
+			t.Fatal(good.Diagnostics)
+		}
+	}
+	// The three numeric controls have distinct routes in this fixture.
+	filter := func(match string) {
+		t.Helper()
+		run("exec", service, "sh", "-ec", "iptables -I INPUT 1 -i awg0 "+match+" -j DROP")
+	}
+	filter("-d 1.1.1.1")
+	alt := probe("ok", "healthy", 3)
+	if alt.Diagnostics.HTTPS["trace_alt"] != "ok" || alt.Diagnostics.DNS["1.1.1.1"] != "timeout" {
+		t.Fatal(alt.Diagnostics)
+	}
+	filter("-d 1.0.0.1")
+	google := probe("data", "trace", 3)
+	if google.Diagnostics.DNS["8.8.8.8"] != "ok" || google.TraceIP != "" {
+		t.Fatal(google.Diagnostics)
+	}
+	filter("-p udp --dport 53")
+	if dns := probe("data", "dns", 0); dns.Diagnostics.HTTPS["numeric"] != "ok" {
+		t.Fatal(dns.Diagnostics)
+	}
+	filter("-d 8.8.8.8")
+	probe("data", "transport", 0)
 }

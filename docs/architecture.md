@@ -100,6 +100,8 @@ Migration cleanup failures caused by SSH connection failure/timeout on a non-def
 
 ## Per-server WARP egress
 
+Migration 031 adds timestamped per-target DNS and HTTPS results and a ten-sample failure history to the administrator projection. The worker classifies normalized evidence locally and commits it with the recovery decision. Both the scheduler and claim require current transport-loss evidence or an explicit direct exit. A rollback worker cannot supply stale diagnostics for a new check. See [WARP diagnostics](warp-egress.md#operational-diagnostics-after-migration-031).
+
 Migration 029 preserves six recent automatic start timestamps per route, the consecutive incident attempt count, successful control names and the most recent complete failed measurement. Failed recovery schedules a probe with increasing backoff. A new measurement and a database claim each check eligibility. Time alone cannot trigger a restart. A serving server keeps its route policy, peer identities and WARP registration. See [retry timing](warp-egress.md#reconnecting-warp).
 
 Migration 028 stores per-route measurements, a bounded public exit history and durable reconnect state. The leader claims a request once under a revision fence. A stale running request moves to verification after two minutes so a worker crash cannot replay a restart. Two successful samples end a recovery cycle. Only administrators receive the history or can enqueue manual requests. See [reconnecting WARP](warp-egress.md#reconnecting-warp).

@@ -365,11 +365,19 @@ const warpResults={
  host_key_mismatch:'Ключ SSH не совпадает',
  skipped:'Проверка пропущена'
 };
+const warpCauses={
+ dns:'Сбой DNS',transport:'Туннель не отвечает',trace:'Cloudflare не подтвердил выход через WARP',
+ off:warpResults.off,services:'Часть сайтов недоступна',uncertain:'Причина сбоя неясна'
+};
 function warpProbeLabel(check){
  let label=warpResults[check.result]||'Нет результата проверки';
  if(check.incident_id&&check.result==='ok')label='Проверка прошла, ждём повторного подтверждения';
  if(check.tested===3){
   if(check.result==='data')label='Cloudflare не подтвердил выход через WARP';
+  const cause=check.diagnostics?.cause;
+  if(check.result==='partial')label=warpCauses[cause]||label;
+  if(check.result==='data'&&cause==='transport')label=warpCauses.transport;
+  if(check.result==='data'&&['dns','services'].includes(cause))label=warpCauses[cause]+' · '+label;
   label+=` · Внешние проверки ${check.passed} из 3`;
  }
  return label;

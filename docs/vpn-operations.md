@@ -31,7 +31,7 @@ Supply the `SHA256:…` value to Củ Chi. A key collected over the same untrust
 5. A temporary peer tests encrypted traffic, DNS and HTTPS egress. The temporary key is removed, the real peer list is verified, and only then is the job marked successful. A failure remains visible and retries up to three attempts, 30 seconds apart. **Повторить применение / Развернуть** queues a manual retry without rotating keys.
 6. Select **Сделать основным**. This changes the target for future profile issuance, leaving current profiles intact.
 
-The self-test uses a separate network namespace on the VPS; it cannot prove that a provider firewall admits inbound UDP or that the address is reachable from a user's network. Import a real client profile and test from outside the VPS. DNS/HTTPS probes currently depend on Cloudflare `1.1.1.1`; their failure prevents readiness even if the tunnel itself works.
+The self-test uses a separate network namespace on the VPS; it cannot prove that a provider firewall admits inbound UDP or that the address is reachable from a user's network. Import a real client profile and test from outside the VPS. The current AWG self-test checks three DNS resolvers and two Cloudflare trace addresses. WARP mode requires a positive trace. See [DNS rollout](warp-egress.md#dns-rollout) for already imported profiles.
 
 ## User workflow
 

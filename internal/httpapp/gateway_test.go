@@ -56,6 +56,32 @@ func TestGatewayLifecycleAndIsolation(t *testing.T) {
 	if download.Header().Get("Cache-Control") != "no-store" || !strings.Contains(download.Body.String(), "PrivateKey") {
 		t.Fatal("missing private download protection")
 	}
+	// The NAS stores the complete router export. Simulate an existing
+	// encrypted LAN record and verify that the downloaded identity survives.
+	if !strings.Contains(download.Body.String(), "\nDNS = 1.1.1.1, 8.8.8.8, 1.0.0.1\n") {
+		t.Fatal("missing fallback DNS in Keenetic profile")
+	}
+	lanRecord, err := a.db.Gateway(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := "gateway-lan:" + g.ID
+	raw, err := a.box.Open(lanRecord.EncryptedLAN, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := bytes.Replace(raw, []byte("1.1.1.1, 8.8.8.8, 1.0.0.1"), []byte("1.1.1.1, 1.0.0.1"), 1)
+	if bytes.Equal(raw, legacy) {
+		t.Fatal("could not prepare legacy LAN fixture")
+	}
+	if _, err := a.db.Pool.Exec(ctx, `UPDATE gateways SET encrypted_lan=$1 WHERE id=$2`, a.box.Seal(legacy, scope), g.ID); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := request(a, "GET", path+"/keenetic.conf", admin, "")
+	requireStatus(t, refreshed, 200)
+	if !bytes.Equal(refreshed.Body.Bytes(), download.Body.Bytes()) {
+		t.Fatal("legacy router download should only refresh DNS")
+	}
 	requireStatus(t, request(a, "POST", path+"/deploy", admin, ""), 409)
 	p := issueFor(t, a, admin, g.DeviceID)
 	applyJob(t, a, worker, "")

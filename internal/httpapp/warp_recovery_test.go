@@ -104,6 +104,9 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 		t.Helper()
 		at = at.Add(time.Millisecond)
 		c := egress.WarpCheck{Result: result, Tested: 3, Passed: n, Controls: []string{"google", "apple", "aws"}[:n], TraceIP: "192.0.2.12"}
+		if result == "data" && n == 0 {
+			c = transportFailure()
+		}
 		if n == 3 {
 			c.ExternalIP = "198.51.100.11"
 		}
@@ -137,19 +140,19 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	save("data", 3)
 	empty()
 	save("ok", 3)
-	save("partial", 1)
-	save("partial", 0)
-	if h := watchHealth(t, a, admin); !h.Automatic || h.State != "queued" || h.Result != "partial" || h.Incident != "" {
+	save("data", 0)
+	save("data", 0)
+	if h := watchHealth(t, a, admin); !h.Automatic || h.State != "queued" || h.Result != "data" || h.Incident != "" {
 		t.Fatal(h)
 	}
 	claim()
-	save("partial", 1)
+	save("data", 0)
 	h := watchHealth(t, a, admin)
-	if h.RetryAt == nil || h.AutoAttempts != 1 || h.State != "failed" || h.ReconnectError != "partial" || h.Incident == "" || h.Attempts != 1 {
+	if h.RetryAt == nil || h.AutoAttempts != 1 || h.State != "failed" || h.ReconnectError != "data" || h.Incident == "" || h.Attempts != 1 {
 		t.Fatal(h)
 	}
 	for range 4 {
-		save("partial", 0)
+		save("data", 0)
 		empty()
 	}
 	if err := a.db.QueuePush(ctx); err != nil {
@@ -184,8 +187,8 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	// disappear when the healthy streak resets the backoff.
 	for i := 2; i <= 6; i++ {
 		ageWarpStarts(t, a, 65)
-		save("partial", 1)
-		save("partial", 0)
+		save("data", 0)
+		save("data", 0)
 		claim()
 		for range 2 {
 			save("ok", 3)
@@ -193,7 +196,7 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 	}
 	ageWarpStarts(t, a, 65)
 	for range 2 {
-		save("partial", 1)
+		save("data", 0)
 		empty()
 	}
 	h = watchHealth(t, a, admin)
@@ -201,7 +204,7 @@ func TestWarpAutomaticRecoveryAndLimit(t *testing.T) {
 		t.Fatal("missing rolling cap", h)
 	}
 	ageWarpStarts(t, a, 3601)
-	save("partial", 0)
+	save("data", 0)
 	claim()
 }
 
@@ -256,8 +259,7 @@ func TestWarpAWGHistoryAndMaintenance(t *testing.T) {
 	if strings.Contains(response.Body.String(), "198.51.") || strings.Contains(response.Body.String(), "trace_ip") {
 		t.Fatal("IP history exposed to user")
 	}
-	sample.Result = "partial"
-	sample.Passed = 0
+	sample = transportFailure()
 	save()
 	save()
 	if h = watchHealth(t, a, admin); h.State != "queued" || h.Protocol != "awg" {

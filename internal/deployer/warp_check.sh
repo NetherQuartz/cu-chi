@@ -1,68 +1,67 @@
-# POSIX sh on the AWG client and bash in the XHTTP probe. The caller supplies
-# warp_fetch, always bound to its synthetic tunnel. No response body or
-# arbitrary text from a remote service is sent to the portal.
-warp_body() {
+# POSIX sh on the AWG client and bash in the XHTTP probe. Only emit
+# allowlisted outcomes and validated addresses. Never forward a response body.
+warp_ipv4() {
+    printf '%s\n' "$1" | awk -F. 'NF==4 && /^[0-9.]+$/ {
+        for(i=1;i<=4;i++) if(length($i)>3 || $i=="" || $i>255) exit 1
+        good=1
+    } END {if(!good || NR!=1) exit 1}'
+}
+
+warp_http() {
     nl='
 '
-    answer=$(warp_fetch "$1") || {
-        # A network, HTTP or TLS failure is an observation. A missing
-        # executable, failed nsenter, invalid interface or broken CA store
-        # is a probe fault and must not count towards automatic recovery.
-        case $? in
-            6|7|8|16|18|22|28|35|47|51|52|55|56|60|63|80|83|90|91|92|95|96|97) return 1 ;;
-            *) return 2 ;;
-        esac
-    }
-    [ "${answer##*"$nl"}" = "$2" ] || return 1
-    printf '%s' "${answer%"$nl"*}"
-}
-warp_ipv4() {
-    case "$1" in ''|*[!0-9.]*) return 1;; esac
-    printf '%s\n' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
-}
-warp_trace() {
-    trace=$(warp_body https://1.1.1.1/cdn-cgi/trace 200) || return
-    mode=$(printf '%s\n' "$trace" | grep '^warp=') || return 1
-    case "$mode" in
-        warp=off) printf 'trace=off\n'; return 0 ;;
-        warp=on|warp=plus) ;;
+    rc=0
+    answer=$(warp_fetch "$2") || rc=$?
+    status=invalid
+    code=${answer##*"$nl"}
+    body=${answer%"$nl"*}
+    case "$rc" in
+        0)
+            case "$code" in
+                "$3")
+                    case "$1" in
+                        trace|trace_alt)
+                            mode=$(printf '%s\n' "$body" | grep '^warp=' || :)
+                            case "$mode" in
+                                warp=off) status=off ;;
+                                warp=on|warp=plus)
+                                    ip=$(printf '%s\n' "$body" | sed -n 's/^ip=//p')
+                                    if warp_ipv4 "$ip"; then status=$ip; fi ;;
+                            esac ;;
+                        aws)
+                            ip=$(printf '%s' "$body")
+                            if warp_ipv4 "$ip"; then status=$ip; fi ;;
+                        apple) if printf '%s\n' "$body" | grep -Eiq '<body>[[:space:]]*Success[[:space:]]*</body>'; then status=ok; fi ;;
+                        google) if [ -z "$body" ]; then status=ok; fi ;;
+                        numeric) status=ok ;;
+                    esac ;;
+                [1-5][0-9][0-9]) status="http_$code" ;;
+            esac ;;
+        6) status=dns ;;
+        7|52|55|56) status=connect ;;
+        28) status=timeout ;;
+        35|51|60|83|90|91) status=tls ;;
+        97) status=proxy ;;
+        8|16|18|47|63|80|92|95|96) status=invalid ;;
+        # Broken probe, missing binary, CA store or namespace. A local
+        # fault must never contribute to a restart decision.
         *) return 1 ;;
     esac
-    address=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p')
-    warp_ipv4 "$address" || return 1
-    printf 'trace=%s\n' "$address"
+    printf '%s=%s\n' "$1" "$status"
 }
-warp_aws() {
-    address=$(warp_body https://checkip.amazonaws.com/ 200) || return
-    warp_ipv4 "$address" || return 1
-    printf 'aws=%s\n' "$address"
-}
-warp_google() {
-    body=$(warp_body https://connectivitycheck.gstatic.com/generate_204 204) || return
-    [ -z "$body" ] || return 1
-    printf 'google=1\n'
-}
-warp_apple() {
-    body=$(warp_body https://www.apple.com/library/test/success.html 200) || return
-    printf '%s\n' "$body" | grep -Eiq '<body>[[:space:]]*Success[[:space:]]*</body>' || return
-    printf 'apple=1\n'
-}
-warp_record() {
-    "$1" || { [ "$?" = 1 ] && printf '%s\n' "$2"; }
-}
+
 warp_controls() {
-    for tool in grep sed curl; do command -v "$tool" >/dev/null || return 1; done
-    warp_record warp_trace trace=- &
-    trace_job=$!
-    warp_record warp_aws aws=- &
-    aws_job=$!
-    warp_record warp_google google=0 &
-    google_job=$!
-    warp_record warp_apple apple=0 &
-    apple_job=$!
-    status=0
-    for job in "$trace_job" "$aws_job" "$google_job" "$apple_job"; do
-        wait "$job" || status=1
-    done
-    return "$status"
+    for tool in grep sed awk curl; do command -v "$tool" >/dev/null || return 1; done
+    warp_dns & jobs=$!
+    warp_http trace https://1.1.1.1/cdn-cgi/trace 200 & jobs="$jobs $!"
+    warp_http trace_alt https://1.0.0.1/cdn-cgi/trace 200 & jobs="$jobs $!"
+    # Numeric, authenticated HTTPS outside the Cloudflare network. Its
+    # success proves reachability, never that the exit is actually WARP.
+    warp_http numeric 'https://8.8.8.8/resolve?name=example.com&type=A' 200 & jobs="$jobs $!"
+    warp_http aws https://checkip.amazonaws.com/ 200 & jobs="$jobs $!"
+    warp_http google https://connectivitycheck.gstatic.com/generate_204 204 & jobs="$jobs $!"
+    warp_http apple https://www.apple.com/library/test/success.html 200 & jobs="$jobs $!"
+    failed=0
+    for job in $jobs; do wait "$job" || failed=1; done
+    return "$failed"
 }

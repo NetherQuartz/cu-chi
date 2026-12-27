@@ -1,6 +1,7 @@
 package deployer
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -157,5 +158,64 @@ func TestWarpReconnectFences(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestWarpReconnectDNSPolicy(t *testing.T) {
+	for _, name := range []string{"legacy", "unknown-resolver", "mixed-lists", "no-parallel", "no-force", "wrong-family", "wrong-inbound"} {
+		t.Run(name, func(t *testing.T) {
+			root, file := reconnectFixture(t, "warp")
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			dns := cfg["dns"].(map[string]any)
+			warp := cfg["outbounds"].([]any)[1].(map[string]any)
+			settings := warp["settings"].(map[string]any)
+			switch name {
+			case "legacy":
+				delete(warp, "targetStrategy")
+				delete(dns, "enableParallelQuery")
+				dns["servers"] = []string{"1.1.1.1"}
+				settings["remoteDNS"] = dns["servers"]
+			case "unknown-resolver":
+				dns["servers"] = []string{"1.1.1.1", "1.0.0.1", "localhost"}
+				settings["remoteDNS"] = dns["servers"]
+			case "mixed-lists":
+				settings["remoteDNS"] = []string{"1.1.1.1"}
+			case "no-parallel":
+				dns["enableParallelQuery"] = false
+			case "no-force":
+				delete(warp, "targetStrategy")
+			case "wrong-family":
+				warp["targetStrategy"] = "ForceIPv6"
+			case "wrong-inbound":
+				rules := cfg["routing"].(map[string]any)["rules"].([]any)
+				rules[0].(map[string]any)["inboundTag"] = []string{"wrong"}
+			}
+			raw, err = json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls := filepath.Join(root, "calls")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", reconnectDockerStub+reconnectTestScript(), "--", cryptobox.ID(), "xhttp", "7", xray.Image, siteImage, root)
+			cmd.Env = append(os.Environ(), "calls="+calls, "scenario=ok")
+			out, err := cmd.CombinedOutput()
+			want, operations := "WARP_RECONNECT_INVALID\n", ""
+			if name == "legacy" {
+				want, operations = "WARP_RECONNECT_OK\n", fmt.Sprintf("restart -t 3 %064d\n", 1)
+			}
+			got, _ := os.ReadFile(calls)
+			if err != nil || string(out) != want || string(got) != operations {
+				t.Fatalf("unexpected reconnect decision, want %q, error %v", want, err)
+			}
+		})
 	}
 }

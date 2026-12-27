@@ -51,14 +51,19 @@ if [ "${4:-direct}" = warp ]; then
  [ -s "$base/health/warp-check.sh" ] || exit 1
  entry=(--entrypoint /bin/sh "$image" /config/warp-check.sh)
 fi
+# WARP_METRICS
 # timeout bounds the remote operation even if the NAS disconnects.
 if report=$(timeout --signal=TERM --kill-after=5s 70s docker run --rm --pull=never --log-driver none -e "CUCHI_EXPECT_WARP=$egress" --name "$name" --label "io.cuchi.health=$server_id" --network cuchi-awg \
  --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun --security-opt no-new-privileges \
  --read-only --tmpfs /run --tmpfs /tmp -v "$base/health:/config:ro" "${entry[@]}" 2>/dev/null); then
  outcome=HEALTH_OK
- if [ "${4:-direct}" = warp ]; then outcome=$report; fi
+ if [ "${4:-direct}" = warp ]; then
+    counters=$(warp_metrics cuchi-awg awg 2>/dev/null) || counters=
+    outcome=$report
+    if [[ -n $counters ]]; then outcome+=$'\n'"$counters"; fi
+ fi
 else
- # The WARP script reports even a complete network outage as four
+ # The WARP script reports even a complete network outage as
  # structured fields. A failed process means the probe itself broke.
  if [ "${4:-direct}" = warp ]; then exit 1; fi
  outcome=HEALTH_DATA

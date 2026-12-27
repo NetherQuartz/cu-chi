@@ -33,16 +33,18 @@ func configureWarp(server object, profile egress.Config) error {
 		"allowedIPs": []string{"0.0.0.0/0"}, "keepAlive": 25,
 	}
 
-	// Xray's router and the WireGuard TCP/IP stack resolve independently.
-	// Keep both on the tunnel and never include a system resolver.
-	resolvers := []string{"1.1.1.1"}
+	// Race the resolvers inside WARP. ForceIPv4 sends the resolved address
+	// to WireGuard, avoiding a second (sequential) lookup for the same name.
+	// Keep the tunnel stack on the same DNS set, without system fallback.
+	resolvers := []string{"1.1.1.1", "1.0.0.1", "8.8.8.8"}
 	server["dns"] = object{
-		"servers": resolvers, "queryStrategy": "UseIPv4", "tag": "warp-dns",
+		"servers": resolvers, "enableParallelQuery": true,
+		"queryStrategy": "UseIPv4", "tag": "warp-dns",
 	}
 	server["outbounds"] = []object{
 		// Xray uses the first outbound for unmatched destinations.
 		{"protocol": "blackhole", "tag": "deny"},
-		{"protocol": "wireguard", "tag": "warp", "settings": object{
+		{"protocol": "wireguard", "tag": "warp", "targetStrategy": "ForceIPv4", "settings": object{
 			"noKernelTun": true, "mtu": 1280, "address": []string{profile.Address},
 			"secretKey": secret, "peers": []object{peer}, "remoteDNS": resolvers,
 		}},

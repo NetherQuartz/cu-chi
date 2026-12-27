@@ -13,7 +13,9 @@ import (
 )
 
 //go:embed health.sh
-var healthScript string
+var healthTemplate string
+
+var healthScript = strings.Replace(healthTemplate, "# WARP_METRICS", warpMetrics, 1)
 
 //go:embed warp_check_awg.sh
 var warpAWGSetup string

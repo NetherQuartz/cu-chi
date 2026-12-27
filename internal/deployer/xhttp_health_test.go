@@ -92,7 +92,7 @@ func TestXHTTPDeploymentHealth(t *testing.T) {
 	}
 	const domain = "clock.example"
 	root := t.TempDir()
-	ca := fixtureTLS(t, root, domain, "checkip.amazonaws.com", "connectivitycheck.gstatic.com", "www.apple.com", "1.1.1.1")
+	ca := fixtureTLS(t, root, domain, "checkip.amazonaws.com", "connectivitycheck.gstatic.com", "www.apple.com", "1.1.1.1", "1.0.0.1", "8.8.8.8")
 	id := cryptobox.ID()
 	prefix := "probe-" + id[:8] + "-"
 	backend, site, network := prefix+"xray", prefix+"site", prefix+"xhttp"
@@ -142,6 +142,7 @@ func TestXHTTPDeploymentHealth(t *testing.T) {
 https://:9443 {
     tls /fixture/site.pem /fixture/site.key
     respond /generate_204 204
+    respond /resolve 200
     root * /controls
     file_server
 }
@@ -188,7 +189,7 @@ https://:9443 {
 ss(){ return 1; }
 nsenter(){
  shift 3
- docker run --rm --pull=never --network "container:$cid" --pid "container:$cid" --user 65532:65532 -v "$base/root.pem:$base/root.pem:ro" cuchi-firewall-fixture:local "$@" | sed "s/pid=1,/pid=$pid,/g"
+ docker run --rm -i --pull=never --network "container:$cid" --pid "container:$cid" --user 65532:65532 -v "$base/root.pem:$base/root.pem:ro" cuchi-firewall-fixture:local "$@" | sed "s/pid=1,/pid=$pid,/g"
 }
 ` + script
 	}

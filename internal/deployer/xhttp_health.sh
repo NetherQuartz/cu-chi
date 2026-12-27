@@ -77,6 +77,8 @@ if (set(peer) != {"id"} or sum(u["id"] == peer["id"] for u in clients) != 1 or
     not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", peer["id"])):
     sys.exit(1)
 client = json.loads(sys.argv[3])
+inbound_client, = client["inbounds"]
+inbound_client["settings"] = {"udp": True, "ip": "127.0.0.1"}
 outbound, = client["outbounds"]
 outbound["settings"]["vnext"][0]["users"][0]["id"] = peer["id"]
 outbound["streamSettings"]["xhttpSettings"]["path"] = site["path"]
@@ -109,9 +111,14 @@ for _ in {1..25}; do
     sleep 0.2
 done
 $ready || finish management
+warp_dns() {
+    nsenter -n -t "$pid" python3 -I -S - <<'PY'
+# WARP_DNS
+PY
+}
 warp_fetch() {
     nsenter -n -t "$pid" curl -q --noproxy '' --socks5-hostname 127.0.0.1:1080 \
-        --proto '=https' --silent --fail --max-time 8 --connect-timeout 5 --max-filesize 4096 \
+        --proto '=https' --silent --max-time 8 --connect-timeout 5 --max-filesize 4096 \
         --write-out '\n%{http_code}' "$1"
 }
 # WARP_CONTROLS
@@ -119,4 +126,7 @@ report=$(warp_controls) || finish management
 # A failed or killed local client is not evidence that the tunnel is down.
 state=$(docker_local container inspect -f '{{.State.Running}} {{.State.Pid}}' "$cid") || finish management
 [[ $state == "true $pid" ]] || finish management
+# WARP_METRICS
+counters=$(warp_metrics "$backend_id" xhttp) || counters=
+if [[ -n $counters ]]; then report+=$'\n'"$counters"; fi
 result=report

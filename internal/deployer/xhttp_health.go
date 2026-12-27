@@ -14,7 +14,10 @@ import (
 //go:embed xhttp_health.sh
 var xhttpHealthScript string
 
-var xhttpHealth = strings.Replace(xhttpHealthScript, "# WARP_CONTROLS", warpChecks, 1)
+//go:embed warp_dns.py
+var warpDNS string
+
+var xhttpHealth = strings.NewReplacer("# WARP_CONTROLS", warpChecks, "# WARP_DNS", warpDNS, "# WARP_METRICS", warpMetrics).Replace(xhttpHealthScript)
 
 // ProbeXHTTPWarp sends a blank probe template. Only the VPS can fill in the
 // synthetic client ID and XHTTP path from the currently committed release.

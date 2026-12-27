@@ -90,6 +90,6 @@ func (a *App) gatewayRoutes(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="cuchi-keenetic-%s.conf"`, id))
-		w.Write([]byte(lan.RouterConfig))
+		w.Write([]byte(lan.RouterProfile()))
 	}))
 }

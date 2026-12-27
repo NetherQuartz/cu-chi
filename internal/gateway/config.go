@@ -17,6 +17,7 @@ import (
 const Network = "10.77.0.0/24"
 const Address = "10.77.0.1/24"
 const RouterAddress = "10.77.0.2/32"
+const legacyDNS = "1.1.1.1, 1.0.0.1"
 
 // Uplink accepts only the exported Củ Chi profile dialect. In particular it never
 // executes wg-quick hooks, saves configuration, or changes host routing/DNS.
@@ -71,7 +72,7 @@ func ParseUplink(data string) (Uplink, error) {
 	if !keyOK(iface["PrivateKey"]) || !keyOK(iface["HeaderProtectionKey"]) || !keyOK(peer["PublicKey"]) || !keyOK(peer["PresharedKey"]) {
 		return fail()
 	}
-	if iface["MTU"] != "1280" || iface["DNS"] != "1.1.1.1, 1.0.0.1" || peer["AllowedIPs"] != "0.0.0.0/0, ::/0" {
+	if iface["MTU"] != "1280" || (iface["DNS"] != awg.ClientDNS && iface["DNS"] != legacyDNS) || peer["AllowedIPs"] != "0.0.0.0/0, ::/0" {
 		return fail()
 	}
 	host, port, err := net.SplitHostPort(peer["Endpoint"])
@@ -140,6 +141,12 @@ func numericRange(s string) bool {
 
 type LAN struct{ ServerConfig, RouterConfig string }
 
+// RouterProfile refreshes the exact legacy DNS line on export, preserving
+// the encrypted LAN identity and all peer credentials.
+func (l LAN) RouterProfile() string {
+	return strings.Replace(l.RouterConfig, "\nDNS = "+legacyDNS+"\n", "\nDNS = "+awg.ClientDNS+"\n", 1)
+}
+
 func NewLAN(endpoint, router string, cidrs string) (LAN, error) {
 	vm, err := netip.ParseAddr(endpoint)
 	r, re := netip.ParseAddr(router)
@@ -170,6 +177,6 @@ func NewLAN(endpoint, router string, cidrs string) (LAN, error) {
 	server, client := awg.NewKeys(), awg.NewKeys()
 	return LAN{
 		fmt.Sprintf("[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\n", server.Private, client.Public, client.PSK, strings.Join(allowed, ", ")),
-		fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", client.Private, RouterAddress, server.Public, client.PSK, vm),
+		fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s\nDNS = %s\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", client.Private, RouterAddress, awg.ClientDNS, server.Public, client.PSK, vm),
 	}, nil
 }

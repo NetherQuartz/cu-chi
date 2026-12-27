@@ -23,22 +23,50 @@ iptables -A OUTPUT -o eth0 -p udp --dport 51820 -j ACCEPT
 iptables -A OUTPUT -o probe0 -j ACCEPT
 ip route replace default dev probe0
 kill -0 "$pid"
+warp_lookup() {
+    answers=$(dig -4 -b 10.66.255.254 "@$1" "$2." A +short +time=2 +tries=1 +notcp +ignore) || {
+        [ "$?" = 9 ] && return 28
+        return 2
+    }
+    addr=$(printf '%s\n' "$answers" | awk '/^[0-9.]+$/ {print; exit}') || return 2
+    warp_ipv4 "$addr" || return 6
+    printf '%s' "$addr"
+}
+warp_resolver() {
+    rc=0
+    warp_lookup "$1" example.com >/dev/null || rc=$?
+    case "$rc" in
+        0) answer=ok ;;
+        28) answer=timeout ;;
+        6) answer=dns ;;
+        *) return 1 ;;
+    esac
+    printf '%s=%s\n' "$1" "$answer"
+}
+warp_dns() {
+    warp_resolver 1.1.1.1 & p1=$!
+    warp_resolver 1.0.0.1 & p2=$!
+    warp_resolver 8.8.8.8 & p3=$!
+    failed=0
+    for job in "$p1" "$p2" "$p3"; do wait "$job" || failed=1; done
+    return "$failed"
+}
 warp_fetch() {
     url=$1
     host=${url#https://}
     host=${host%%/*}
-    if [ "$host" = 1.1.1.1 ]; then
-        addr=1.1.1.1
-    else
-        answers=$(dig -4 -b 10.66.255.254 @1.1.1.1 "$host." A +short +time=3 +tries=2) || {
-            # dig returns 9 if the resolver didn't answer.
-            [ "$?" = 9 ] && return 6
-            return 2
-        }
-        addr=$(printf '%s\n' "$answers" | awk '/^[0-9.]+$/ {print; exit}') || return 2
-        warp_ipv4 "$addr" || return 6
-    fi
+    case "$host" in
+        1.1.1.1|1.0.0.1|8.8.8.8) addr=$host ;;
+        *)
+            addr=
+            for resolver in 1.1.1.1 8.8.8.8 1.0.0.1; do
+                if addr=$(warp_lookup "$resolver" "$host"); then break; else
+                    case "$?" in 6|28) ;; *) return 2 ;; esac
+                fi
+            done
+            [ -n "$addr" ] || return 6 ;;
+    esac
     curl -q --noproxy '*' -4 --interface probe0 --resolve "$host:443:$addr" \
-        --proto '=https' --silent --fail --max-filesize 4096 --max-time 8 \
+        --proto '=https' --silent --max-filesize 4096 --max-time 8 \
         --connect-timeout 5 --write-out '\n%{http_code}' "$url"
 }

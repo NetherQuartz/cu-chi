@@ -97,6 +97,18 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 .warp-last-failure{margin-top:10px;line-height:1.55}
 .warp-last-failure .warp-controls,.warp-tools .small+.warp-controls{margin-top:4px}
 .warp-retry,.warp-last-failure time{font-variant-numeric:tabular-nums}
+.warp-diagnostics,.warp-failure{margin-top:8px;font-size:13px;font-variant-numeric:tabular-nums}
+.warp-diagnostics summary{padding:7px 0;font-weight:550;min-height:36px;color:var(--ink-green)}
+.warp-failure{border-top:1px solid var(--line);margin-top:4px}
+.warp-failure time{white-space:nowrap}
+.warp-measurements{
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));
+ gap:12px 22px;margin:6px 0 14px;padding:12px;background:var(--tint);border-radius:10px
+}
+.warp-measurements dl{margin:4px 0 0;display:grid;grid-template-columns:minmax(0,1fr) fit-content(52%);gap:4px 8px;line-height:1.45}
+.warp-measurements dd{margin:0;text-align:right}
+.warp-measurements dd:not(.host-warning){font-weight:550}
+.warp-handshake{grid-column:1/-1;font-size:12px}
 .egress-control .button{white-space:normal;max-width:100%}
 .egress-control .button:disabled{cursor:not-allowed}
 #egress-dialog,#warp-history-dialog{overflow-wrap:anywhere}

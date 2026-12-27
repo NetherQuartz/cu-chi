@@ -17,36 +17,40 @@ type WarpExit struct {
 }
 
 type WarpFailure struct {
-	At       time.Time `json:"checked_at"`
-	Result   string    `json:"result"`
-	Passed   int       `json:"passed"`
-	Tested   int       `json:"tested"`
-	Controls []string  `json:"controls"`
+	Diagnostics *egress.WarpDiagnostics `json:"diagnostics,omitempty"`
+	At          time.Time               `json:"checked_at"`
+	Result      string                  `json:"result"`
+	Passed      int                     `json:"passed"`
+	Tested      int                     `json:"tested"`
+	Controls    []string                `json:"controls"`
 }
 
 type WarpRecovery struct {
-	Controls       []string     `json:"controls"`
-	RetryAt        *time.Time   `json:"retry_at"`
-	RetryLimited   bool         `json:"retry_limited"`
-	AutoAttempts   int          `json:"auto_attempts"`
-	LastFailure    *WarpFailure `json:"last_failure"`
-	ReconnectError string       `json:"reconnect_error"`
-	Passed         int          `json:"passed"`
-	Tested         int          `json:"tested"`
-	TraceIP        string       `json:"trace_ip"`
-	ExternalIP     string       `json:"external_ip"`
-	State          string       `json:"reconnect_state"`
-	ReconnectAt    *time.Time   `json:"reconnect_at"`
-	Attempts       int          `json:"attempts"`
-	Automatic      bool         `json:"automatic"`
-	NextAllowedAt  *time.Time   `json:"next_allowed_at"`
-	History        []WarpExit   `json:"ip_history"`
+	Diagnostics    *egress.WarpDiagnostics `json:"diagnostics,omitempty"`
+	RecentFailures []WarpFailure           `json:"recent_failures,omitempty"`
+	Controls       []string                `json:"controls"`
+	RetryAt        *time.Time              `json:"retry_at"`
+	RetryLimited   bool                    `json:"retry_limited"`
+	AutoAttempts   int                     `json:"auto_attempts"`
+	LastFailure    *WarpFailure            `json:"last_failure"`
+	ReconnectError string                  `json:"reconnect_error"`
+	Passed         int                     `json:"passed"`
+	Tested         int                     `json:"tested"`
+	TraceIP        string                  `json:"trace_ip"`
+	ExternalIP     string                  `json:"external_ip"`
+	State          string                  `json:"reconnect_state"`
+	ReconnectAt    *time.Time              `json:"reconnect_at"`
+	Attempts       int                     `json:"attempts"`
+	Automatic      bool                    `json:"automatic"`
+	NextAllowedAt  *time.Time              `json:"next_allowed_at"`
+	History        []WarpExit              `json:"ip_history"`
 }
 
 // Only the admin view joins this projection. An address is a snapshot seen by
 // one service, never a promise that all destinations observe the same exit.
 const warpProjection = `CASE WHEN $2 AND w.server_id IS NOT NULL THEN jsonb_build_object(
  'checked_at',w.checked_at,'result',w.result,'passed',w.passed,'tested',w.tested,
+ 'diagnostics',CASE WHEN w.diagnostics_at=w.checked_at THEN w.diagnostics END,'recent_failures',w.recent_failures,
  'controls',CASE WHEN w.details_at=w.checked_at THEN w.controls END,'last_failure',w.last_failure,
  'auto_attempts',w.auto_attempts,'retry_at',CASE WHEN w.details_at=w.checked_at THEN w.retry_at END,
  'retry_limited',w.details_at IS NOT DISTINCT FROM w.checked_at AND w.retry_at IS NOT NULL AND COALESCE(w.auto_starts[6]>now()-interval '1 hour',false),
@@ -122,7 +126,8 @@ func (w *warpObservation) observe(rev int64, c egress.WarpCheck, successes int) 
 	if w.previous == nil || w.at.Sub(*w.previous) > 5*time.Minute {
 		w.bad = 0
 	}
-	strong := c.Tested == 3 && (c.Result == "off" || (c.Passed < 2 && (c.Result == "partial" || c.Result == "data")))
+	cause := c.Cause()
+	strong := cause == "off" || cause == "transport"
 	if strong {
 		w.bad++
 	} else {
@@ -188,7 +193,7 @@ func (w *warpObservation) observe(rev int64, c egress.WarpCheck, successes int) 
 // probe. Administrative errors and missing samples must never restart traffic.
 func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int64, at time.Time, c egress.WarpCheck, successes int) (bool, error) {
 	if c.Tested != 3 || c.Passed < 0 || c.Passed > 3 {
-		c.Tested, c.Passed, c.Controls = 0, 0, nil
+		c.Tested, c.Passed, c.Controls, c.Diagnostics = 0, 0, nil, nil
 	}
 	trace, external := publicExit(c.TraceIP), publicExit(c.ExternalIP)
 	if c.Result == "off" || c.Tested == 0 {
@@ -198,7 +203,8 @@ func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int6
 		return false, err
 	}
 	w := warpObservation{at: at}
-	err := tx.QueryRow(ctx, `SELECT revision,state,auto_locked,bad_count,checked_at,automatic,auto_attempts,reconnect_error,
+	err := tx.QueryRow(ctx, `SELECT revision,state,auto_locked,
+ CASE WHEN diagnostics_at=checked_at THEN bad_count ELSE 0 END,checked_at,automatic,auto_attempts,reconnect_error,
  `+warpAutoAfter+` FROM warp_watch w WHERE server_id=$1 AND protocol=$2 FOR UPDATE`, id, protocol).
 		Scan(&w.revision, &w.state, &w.locked, &w.bad, &w.previous, &w.automatic, &w.autoAttempts, &w.reason, &w.notBefore)
 	if err != nil {
@@ -207,6 +213,17 @@ func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int6
 	if w.previous != nil && !at.After(*w.previous) {
 		return false, nil
 	}
+	// Persist the same classification used for the restart decision. Never
+	// use a remote-provided label as authorization for a reconnect.
+	if c.Diagnostics != nil {
+		d := *c.Diagnostics
+		d.Cause = c.Cause()
+		c.Diagnostics = &d
+	}
+	var failure *WarpFailure
+	if c.Tested == 3 && (c.Result == "off" || c.Result == "partial" || c.Result == "data") {
+		failure = &WarpFailure{At: at, Result: c.Result, Passed: c.Passed, Tested: c.Tested, Controls: c.Controls, Diagnostics: c.Diagnostics}
+	}
 	plan := w.observe(rev, c, successes)
 	if w.state != "failed" {
 		w.reason = ""
@@ -214,11 +231,12 @@ func saveWarpCheck(ctx context.Context, tx pgx.Tx, id, protocol string, rev int6
 	_, err = tx.Exec(ctx, `UPDATE warp_watch SET revision=$3,checked_at=$4,result=$5,passed=$6,tested=$7,
  trace_ip=NULLIF($8,'')::inet,external_ip=NULLIF($9,'')::inet,auto_locked=$10,bad_count=LEAST($11,1000),
  next_check=$12,state=$13,reconnect_error=$14,retry_at=$15,auto_attempts=$16,controls=$17,details_at=$4,
- last_failure=CASE WHEN $7::smallint=3 AND $5 IN ('off','partial','data') THEN
- jsonb_build_object('checked_at',$4::timestamptz,'result',$5::text,'passed',$6::smallint,'tested',$7::smallint,'controls',$17::text[])
- ELSE last_failure END
+ diagnostics_at=$4,diagnostics=$18::jsonb,
+ last_failure=COALESCE($19::jsonb,last_failure),
+ recent_failures=CASE WHEN $19::jsonb IS NULL THEN recent_failures
+ ELSE jsonb_build_array($19::jsonb) || (recent_failures - 9) END
  WHERE server_id=$1 AND protocol=$2`, id, protocol, rev, at, c.Result, c.Passed, c.Tested, trace, external, w.locked, w.bad,
-		plan.nextCheck, w.state, w.reason, plan.retryAt, w.autoAttempts, c.Controls)
+		plan.nextCheck, w.state, w.reason, plan.retryAt, w.autoAttempts, c.Controls, c.Diagnostics, failure)
 	if err != nil {
 		return false, err
 	}
@@ -308,7 +326,9 @@ func (s *Store) ClaimWarpReconnect(ctx context.Context) (req WarpRequest, err er
  (`+canReconnect+`) AND w.requested_at >now()-interval '10 minutes'
  AND (NOT w.automatic OR (w.bad_count>=2 AND w.tested=3
       AND w.checked_at>now()-interval '90 seconds'
-      AND (w.result='off' OR (w.result IN ('data','partial') AND w.passed<2))
+      AND w.diagnostics_at=w.checked_at
+      AND ((w.result='off' AND w.diagnostics->>'cause'='off')
+        OR (w.result='data' AND w.passed=0 AND w.diagnostics->>'cause'='transport'))
       AND COALESCE((`+warpAutoAfter+`)<=now(),true))) AS valid
  FROM warp_watch w JOIN servers s ON s.id=w.server_id LEFT JOIN xray_nodes x ON x.server_id=s.id
  WHERE w.state='queued' ORDER BY w.requested_at LIMIT 1 FOR UPDATE OF w SKIP LOCKED
