@@ -1,6 +1,6 @@
 # Session handoff
 
-Last updated 2026-12-28. This file intentionally contains no private infrastructure details or credentials.
+Last updated 2027-01-02. This file intentionally contains no private infrastructure details or credentials.
 
 ## Owner decisions
 
@@ -533,4 +533,8 @@ Individual client applications and live failure recovery were not tested. If an 
 
 Migration 032 and [managed exits](outbound.md) add a dedicated server role, per-entry encrypted WireGuard links for AWG and both Xray transports, optional SSH hardening, ordered reconciliation and admin-only monitoring. Local PostgreSQL 17 tests with the race detector and go vet passed. Integration tests covered profile and subscription stability, role checks, pending vs confirmed routes, shared-exit separation, failed switches, cleanup, the hardening port set and push eligibility. Chromium fixtures covered registration, route selection and hardening on desktop and mobile.
 
-Isolated packet tests exercised kernel WireGuard forwarding, peer changes, private destination filtering, failure rollback, restart, AWG and XHTTP traffic, DNS, denial of direct fallback and expected IP checks. REALITY configuration and probe construction were tested. A read-only preflight on the intended fresh host confirmed Ubuntu 26.04 amd64, matching IPv4 from external controls and available UDP listener port. No production changes. Verify CI, upgrade the NAS, then test registration, SSH, deployment and guard access before a staged switch. Existing gateway and WARP selections remain unchanged. Live REALITY through a dedicated exit, actual router and phone traffic and sustained stability still need verification.
+Isolated packet tests exercised kernel WireGuard forwarding, peer changes, private destination filtering, failure rollback, restart, AWG and XHTTP traffic, DNS, denial of direct fallback and expected IP checks. A separate local REALITY run used a temporary loopback TLS target with the managed exit. It passed traffic, resolver failover, private address denial and peer loss checks. Repeated the exit packet test on the published amd64 runtime. Restored a synthetic schema 031 dump into a fresh PostgreSQL 17 database and verified migration 032 preserved the previous routes, profile rows, Xray device grants and WARP state.
+
+[CI run 53303263512](https://github.com/NetherQuartz/cu-chi/actions/runs/53303263512) passed and published release `186e6331566fd7675fa803cb69b3d2fac54f573e`. Booted the previous panel on an isolated synthetic database, upgraded to the published amd64 build and started the arm64 build on the same database. Both passed readiness and served the expected inventory, egress and hardening assets. Before assigning any dedicated exit, a restart with `87e2bdb` and return to the new release also passed. This does not cover rollback with active outbound routes.
+
+A read-only preflight on the intended fresh host confirmed Ubuntu 26.04 amd64, matching IPv4 from external controls and available UDP listener port. No production changes. Upgrade the NAS, then test registration, SSH, deployment and guard access before a staged switch. Existing gateway and WARP selections remain unchanged. Production traffic via the new exit, actual router and phone traffic and sustained stability still need verification.
