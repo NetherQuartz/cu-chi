@@ -26,10 +26,10 @@ func (s *Store) NextProbe(ctx context.Context) (string, error) {
 	var id string
 	err := s.Pool.QueryRow(ctx, `SELECT s.id::text FROM servers s LEFT JOIN health_state h ON h.server_id=s.id WHERE s.deleted_at IS NULL AND `+monitorActive+` AND s.applied_generation>0 AND s.desired_generation=s.applied_generation
  AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
- AND (h.attempted_at IS NULL OR h.attempted_at<now()-CASE WHEN s.applied_egress_mode='warp' THEN interval '2 minutes' ELSE interval '5 minutes' END
+ AND (h.attempted_at IS NULL OR h.attempted_at<now()-CASE WHEN s.applied_egress_mode IN ('warp','outbound') THEN interval '2 minutes' ELSE interval '5 minutes' END
       OR EXISTS(SELECT 1 FROM warp_watch w WHERE w.server_id=s.id AND w.protocol='awg'
         AND (w.revision<>s.applied_generation OR w.next_check<=now()) AND s.applied_egress_mode='warp')
-      OR h.warp_checked IS DISTINCT FROM (s.applied_egress_mode='warp')) ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
+      OR h.outbound_id IS DISTINCT FROM s.applied_outbound_id OR h.warp_checked IS DISTINCT FROM (s.applied_egress_mode='warp')) ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&id)
 	return id, err
 }
 func (s *Store) Health(ctx context.Context, u User) ([]Health, error) {
@@ -116,8 +116,9 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 	}
 	defer tx.Rollback(ctx)
 	var eligible, expectWarp, checkedWarp bool
+	var outbound, previousOutbound string
 	// Serialize against registration, maintenance and generation changes.
-	if err = tx.QueryRow(ctx, `SELECT deleted_at IS NULL AND `+monitorActive+` AND desired_generation=$2 AND applied_generation=$2 AND (maintenance_until IS NULL OR maintenance_until<$3),s.applied_egress_mode='warp' FROM servers s WHERE id=$1 FOR UPDATE`, id, generation, at).Scan(&eligible, &expectWarp); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT deleted_at IS NULL AND `+monitorActive+` AND desired_generation=$2 AND applied_generation=$2 AND (maintenance_until IS NULL OR maintenance_until<$3),s.applied_egress_mode='warp',COALESCE(s.applied_outbound_id::text,'') FROM servers s WHERE id=$1 FOR UPDATE`, id, generation, at).Scan(&eligible, &expectWarp, &outbound); err != nil {
 		return err
 	}
 	var busy bool
@@ -133,13 +134,13 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 	var last time.Time
 	var old, incident, kind string
 	var failures, successes int
-	if err = tx.QueryRow(ctx, `SELECT attempted_at,result,failures,successes,COALESCE(incident_id::text,''),incident_kind,warp_checked FROM health_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&last, &old, &failures, &successes, &incident, &kind, &checkedWarp); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT attempted_at,result,failures,successes,COALESCE(incident_id::text,''),incident_kind,warp_checked,COALESCE(outbound_id::text,'') FROM health_state WHERE server_id=$1 FOR UPDATE`, id).Scan(&last, &old, &failures, &successes, &incident, &kind, &checkedWarp, &previousOutbound); err != nil {
 		return err
 	}
 	if !at.After(last) {
 		return nil
 	}
-	if checkedWarp != expectWarp {
+	if checkedWarp != expectWarp || outbound != previousOutbound {
 		failures, successes = 0, 0
 	}
 	failures, successes = probeCounts(at.Sub(last), old, result, failures, successes)
@@ -153,9 +154,9 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 	if incident != "" && successes >= 2 {
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
  SELECT n.user_id,$2,'recovery','info',$1,$3,
- CASE WHEN $4 AND n.operation IN ('warp_awg','warp_awg_failed') THEN 'warp_awg' ELSE '' END
+ CASE WHEN $4 AND n.operation IN ('warp_awg','warp_awg_failed') THEN 'warp_awg' WHEN n.operation='outbound_awg' AND $5 THEN 'outbound_awg' ELSE '' END
  FROM notifications n JOIN users u ON u.id=n.user_id
- WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role='admin' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident, expectWarp)
+ WHERE n.incident_id=$3 AND n.kind IN ('outage','management') AND u.role='admin' ON CONFLICT DO NOTHING`, id, incident+":recovery", incident, expectWarp, outbound != "")
 		if err != nil {
 			return err
 		}
@@ -181,8 +182,8 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
  SELECT id,$2,$3,$4,$1,$5,
- CASE WHEN $6 AND $3='outage' THEN CASE WHEN $7 THEN 'warp_awg_failed' ELSE 'warp_awg' END ELSE '' END
- FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident, expectWarp, reconnectFailed)
+ CASE WHEN $6 AND $3='outage' THEN CASE WHEN $7 THEN 'warp_awg_failed' ELSE 'warp_awg' END WHEN $8 AND $3='outage' THEN 'outbound_awg' ELSE '' END
+ FROM users WHERE role='admin' ON CONFLICT DO NOTHING`, id, incident+":open", nKind, severity, incident, expectWarp, reconnectFailed, outbound != "")
 		if err != nil {
 			return err
 		}
@@ -190,7 +191,7 @@ func (s *Store) SaveProbeDetails(ctx context.Context, id string, generation int6
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE health_state SET attempted_at=$2,result=$3,failures=LEAST($4,1000),successes=LEAST($5,1000),incident_id=NULLIF($6,'')::uuid,incident_kind=$7,warp_checked=$8,opened_at=CASE WHEN $6='' THEN NULL ELSE opened_at END WHERE server_id=$1`, id, at, result, failures, successes, incident, kind, expectWarp)
+	_, err = tx.Exec(ctx, `UPDATE health_state SET attempted_at=$2,result=$3,failures=LEAST($4,1000),successes=LEAST($5,1000),incident_id=NULLIF($6,'')::uuid,incident_kind=$7,warp_checked=$8,outbound_id=NULLIF($9,'')::uuid,opened_at=CASE WHEN $6='' THEN NULL ELSE opened_at END WHERE server_id=$1`, id, at, result, failures, successes, incident, kind, expectWarp, outbound)
 	if err != nil {
 		return err
 	}

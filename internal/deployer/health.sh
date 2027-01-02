@@ -25,9 +25,16 @@ if [ -f "$base/health-peer" ]; then
 fi
 egress=direct
 [ ! -s "$base/config/egress-mode" ] || egress=$(cat "$base/config/egress-mode")
-case "$egress" in direct|warp) ;; *) exit 1;; esac
-# An absent or stale mode file must never let a direct connection pass a WARP check.
-if [ "${4:-$egress}" = warp ] && [ "$egress" != warp ]; then echo HEALTH_DATA; exit 0; fi
+expected=${4:-$egress}
+# The current policy must match the NAS revision. Check the actual public IP
+# through the synthetic peer as well, even if the mode file looks correct.
+case "$expected" in
+ direct|warp) [[ $egress == "$expected" ]] || { echo HEALTH_DATA; exit 0; } ;;
+ outbound:*)
+  [[ $egress =~ ^outbound-[a-f0-9]{64}$ ]] &&
+   grep -Fxq "Endpoint = ${expected#outbound:}:51820" "$base/config/$egress.conf" || { echo HEALTH_DATA; exit 0; } ;;
+ *) exit 1 ;;
+esac
 # Fixed, root-owned directory; no private probe material persists between attempts.
 install -d -m 700 "$base/health"
 rm -f "$base/health/probe.conf" "$base/health/psk" "$base/health/warp-check.sh"
@@ -53,7 +60,7 @@ if [ "${4:-direct}" = warp ]; then
 fi
 # WARP_METRICS
 # timeout bounds the remote operation even if the NAS disconnects.
-if report=$(timeout --signal=TERM --kill-after=5s 70s docker run --rm --pull=never --log-driver none -e "CUCHI_EXPECT_WARP=$egress" --name "$name" --label "io.cuchi.health=$server_id" --network cuchi-awg \
+if report=$(timeout --signal=TERM --kill-after=5s 70s docker run --rm --pull=never --log-driver none -e "CUCHI_EXPECT_WARP=$expected" --name "$name" --label "io.cuchi.health=$server_id" --network cuchi-awg \
  --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun --security-opt no-new-privileges \
  --read-only --tmpfs /run --tmpfs /tmp -v "$base/health:/config:ro" "${entry[@]}" 2>/dev/null); then
  outcome=HEALTH_OK

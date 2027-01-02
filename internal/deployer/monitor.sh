@@ -25,6 +25,18 @@ if ! timeout -k 1 4 docker version --format '{{.Server.Version}}' >/dev/null 2>&
  echo CUCHI_ERROR_docker_unavailable
  exit 1
 fi
+# A committed exit release is the opt-in. The store independently requires
+# this observation for deployed exits, including when the marker is missing.
+if [[ -s /opt/cu-chi/$1/outbound/current/wg0.conf ]]; then
+ if info=$(timeout -k 1 3 docker inspect -f '{{.Id}} {{.State.Running}} {{index .Config.Labels "io.cuchi.outbound"}}' cuchi-outbound 2>/dev/null) &&
+    [[ ${info#* } == "true $1" && ${info%% *} =~ ^[0-9a-f]{64}$ ]] &&
+    port=$(timeout -k 1 3 docker exec "${info%% *}" wg show wg0 listen-port 2>/dev/null) &&
+    [[ $port == 51820 ]]; then
+  printf 'OUTBOUND 1\n'
+ else
+  printf 'OUTBOUND 0\n'
+ fi
+fi
 if [ "$(docker inspect -f '{{ index .Config.Labels "io.cuchi.server" }}' cuchi-awg 2>/dev/null)" = "$1" ] && [ "$(docker inspect -f '{{.State.Running}}' cuchi-awg)" = true ]; then
  epoch=$(docker inspect -f '{{.State.StartedAt}}' cuchi-awg)
  # These selectors never output private or preshared keys, unlike `show dump`.

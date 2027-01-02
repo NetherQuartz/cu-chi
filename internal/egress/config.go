@@ -1,4 +1,4 @@
-// Package egress validates the deliberately restricted WARP WireGuard dialect.
+// Package egress validates restricted WireGuard profiles for WARP and managed exits.
 // It never passes wg-quick hooks, routing directives or untrusted shell text through.
 package egress
 
@@ -18,10 +18,35 @@ var ErrConfig = errors.New("invalid WARP configuration")
 type Config struct {
 	WireGuard string
 	Address   string
+	// OutboundIP is set only for a managed exit. Both the peer endpoint and
+	// the observed public IPv4 must agree with this inventory address.
+	OutboundIP string
 }
 
 func Parse(raw string) (Config, error) {
-	return parse(raw, make(map[string]map[string]string))
+	return parse(raw, make(map[string]map[string]string), "")
+}
+
+func ValidOutboundIP(raw string) bool {
+	ip, err := netip.ParseAddr(raw)
+	return err == nil && ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && ip.As4()[0] != 0 && ip.As4()[0] < 240
+}
+
+// NewOutbound never accepts user-authored WG text. The registration parser
+// above cannot opt a Cloudflare profile into this separately validated mode.
+func NewOutbound(privateKey, publicKey, ip, address string) (Config, error) {
+	if !ValidOutboundIP(ip) {
+		return Config{}, ErrConfig
+	}
+	if !strings.Contains(address, "/") {
+		address += "/32"
+	}
+	cfg := Config{WireGuard: peerConfig(privateKey, publicKey, ip+":51820"), Address: address, OutboundIP: ip}
+	if _, _, _, err := cfg.WireGuardPeer(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
 }
 
 // WireGuardPeer returns validated fields for a userspace implementation.
@@ -32,13 +57,13 @@ func (c Config) WireGuardPeer() (privateKey, publicKey, endpoint string, err err
 	}
 	fields := make(map[string]map[string]string)
 	raw := strings.Replace(c.WireGuard, "[Interface]\n", "[Interface]\nAddress = "+c.Address+"\n", 1)
-	if checked, err := parse(raw, fields); err != nil || checked != c {
+	if checked, err := parse(raw, fields, c.OutboundIP); err != nil || checked != c {
 		return "", "", "", ErrConfig
 	}
 	return fields["Interface"]["PrivateKey"], fields["Peer"]["PublicKey"], fields["Peer"]["Endpoint"], nil
 }
 
-func parse(raw string, fields map[string]map[string]string) (Config, error) {
+func parse(raw string, fields map[string]map[string]string, outboundIP string) (Config, error) {
 	if len(raw) > 8192 {
 		return Config{}, ErrConfig
 	}
@@ -86,7 +111,7 @@ func parse(raw string, fields map[string]map[string]string) (Config, error) {
 	}
 	for _, key := range []string{iface["PrivateKey"], peer["PublicKey"]} {
 		b, e := base64.StdEncoding.DecodeString(key)
-		if e != nil || len(b) != 32 {
+		if e != nil || len(b) != 32 || base64.StdEncoding.EncodeToString(b) != key || [32]byte(b) == [32]byte{} {
 			return Config{}, ErrConfig
 		}
 	}
@@ -97,7 +122,15 @@ func parse(raw string, fields map[string]map[string]string) (Config, error) {
 			return Config{}, ErrConfig
 		}
 		if p.Addr().Is4() {
-			if address != "" || p.Bits() != 32 || !netip.MustParsePrefix("172.16.0.0/12").Contains(p.Addr()) {
+			space := netip.MustParsePrefix("172.16.0.0/12")
+			if outboundIP != "" {
+				space = netip.MustParsePrefix("172.30.0.0/16")
+				switch p.Addr().String() {
+				case "172.30.0.0", "172.30.0.1", "172.30.255.255":
+					return Config{}, ErrConfig
+				}
+			}
+			if address != "" || p.Bits() != 32 || !space.Contains(p.Addr()) {
 				return Config{}, ErrConfig
 			}
 			address = p.String()
@@ -118,6 +151,9 @@ func parse(raw string, fields map[string]map[string]string) (Config, error) {
 	if ip, e := netip.ParseAddr(host); e == nil {
 		allowed = netip.MustParsePrefix("162.159.192.0/24").Contains(ip) || netip.MustParsePrefix("162.159.193.0/24").Contains(ip)
 	}
+	if outboundIP != "" {
+		allowed = ValidOutboundIP(outboundIP) && peer["Endpoint"] == outboundIP+":51820"
+	}
 	if !allowed {
 		return Config{}, ErrConfig
 	}
@@ -125,6 +161,9 @@ func parse(raw string, fields map[string]map[string]string) (Config, error) {
 		return Config{}, ErrConfig
 	}
 	// IPv6 stays blocked, consistent with existing profiles; DNS stays inside AWG.
-	conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", iface["PrivateKey"], peer["PublicKey"], peer["Endpoint"])
-	return Config{conf, address}, nil
+	return Config{WireGuard: peerConfig(iface["PrivateKey"], peer["PublicKey"], peer["Endpoint"]), Address: address, OutboundIP: outboundIP}, nil
+}
+
+func peerConfig(private, public, endpoint string) string {
+	return fmt.Sprintf("[Interface]\nPrivateKey = %s\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", private, public, endpoint)
 }

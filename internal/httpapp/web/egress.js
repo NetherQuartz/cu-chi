@@ -1,5 +1,8 @@
 'use strict';
 Object.assign(actions,{
+ 'server.outbound_queued':'Запрошена настройка выходного сервера',
+ 'server.egress_outbound_queued':'Для AWG запрошен выход через свой сервер',
+ 'server.xray_egress_outbound_queued':'Для Xray запрошен выход через свой сервер',
  'server.xray_egress_warp_queued':'Для Xray запрошен выход через WARP',
  'server.xray_egress_direct_queued':'Для Xray запрошен прямой выход',
  'server.warp_reconnect_requested':'Запрошено переподключение WARP'
@@ -9,13 +12,35 @@ const egressErrors={
  warp_registration_failed:'Не удалось зарегистрировать WARP. Проверьте доступ VPS к Cloudflare.',
  warp_configuration_invalid:'Cloudflare вернул неподдерживаемую конфигурацию WARP. Переключение остановлено.',
  warp_egress_failed:'Проверка выхода через WARP не прошла. Проверьте состояние сервера.',
- egress_rollback_failed:'Не удалось восстановить прежний выход. Проверьте сервер и выберите прямой выход.',
- wireguard_module_missing:'В ядре VPS недоступен обычный WireGuard, необходимый для WARP.'
+ egress_rollback_failed:'Не удалось восстановить прежний выход. Проверьте маршрут и заново примените настройки.',
+ wireguard_module_missing:'В ядре VPS недоступен обычный WireGuard.',
+ host_key_mismatch:'Изменился ключ SSH-хоста. Сверьте отпечаток через консоль провайдера.',
+ outbound_ip_mismatch:'Внешний IP не совпал с адресом выходного сервера.',
+ outbound_configuration_invalid:'Проверьте настройки WireGuard на выходном сервере.',
+ outbound_deploy_failed:'Не удалось настроить выходной сервер. Проверьте доступ по SSH и порт WireGuard.',
+ outbound_egress_failed:'Не удалось подтвердить выход через выбранный сервер. Проверьте соединение между VPS.',
+ outbound_unavailable:'Выходной сервер сейчас недоступен.',
+ outbound_rollback_failed:'Не удалось вернуть предыдущую конфигурацию выходного сервера. Проверьте VPS.'
 };
 function egressError(code) {
+ if(code==='SSH host key fingerprint mismatch')return egressErrors.host_key_mismatch;
  return egressErrors[code]||code;
 }
-const egressName=mode=>mode==='warp'?'WARP':'прямой выход';
+function egressName(mode,id){
+ if(mode==='outbound'){
+  const server=state.servers.find(s=>s.id===id&&s.outbound);
+  return server?`выход через «${server.name}»`:'выходной сервер';
+ }
+ return mode==='warp'?'WARP':'прямой выход';
+}
+function sameEgress(source){
+ return (source.egress_mode||'direct')===(source.applied_egress_mode||'direct')&&
+  (source.egress_mode!=='outbound'||source.outbound_id===source.applied_outbound_id);
+}
+function egressSummary(source){
+ const applied=egressName(source.applied_egress_mode,source.applied_outbound_id);
+ return sameEgress(source)?applied:`Подтверждён ${applied} · запрошен ${egressName(source.egress_mode,source.outbound_id)}`;
+}
 const warpSteps={
  queued:'Переподключение в очереди',running:'Переподключаем WARP',
  verifying:'Проверяем выход после переподключения',recovered:'Переподключение прошло успешно',
@@ -24,14 +49,20 @@ const warpSteps={
 function reconnectingWarp(check){
  return ['queued','running','verifying'].includes(check?.reconnect_state);
 }
-function openEgress(server,xray,mode){
+function openEgress(server,xray,mode,exits=[]){
  const service=xray?'Xray':'AmneziaWG';
- const reconnect=mode==='reconnect';
+ const reconnect=mode==='reconnect',outbound=mode==='outbound';
  egressSelection={id:server.id,mode,xray:!!xray,owner:state.me.user.id};
- $('#egress-title').textContent=reconnect?'Переподключить WARP?':`Включить ${egressName(mode)} для ${service}?`;
+ $('#egress-title').textContent=reconnect?'Переподключить WARP?':outbound?`Выход для ${service}`:`Включить ${egressName(mode)} для ${service}?`;
  $('#egress-description').textContent=reconnect?
-  `На сервере «${server.name}» заново подключим ${service} к WARP. Прямой выход останется выключенным.`:
+  `На сервере «${server.name}» заново подключим ${service} к WARP. Прямой выход останется выключенным. Смена внешнего IP не гарантирована.`:
+  outbound?`«${server.name}» передаст трафик через WireGuard. Если связь с выходным сервером пропадёт, трафик остановится.`:
   `Трафик ${service} на сервере «${server.name}» будет выходить в интернет ${mode==='warp'?'через Cloudflare':'с IP этого VPS'}.`;
+ const select=$('#egress-form').elements.outbound_id;
+ $('#egress-outbound').hidden=select.disabled=!outbound;
+ select.required=outbound;
+ select.replaceChildren(...exits.map(s=>new Option(`${s.name} · ${s.hostname}`,s.id)));
+ if(exits.length>1)select.insertBefore(new Option('Выберите сервер','',true,true),select.firstChild);
  $('#egress-warp-help').hidden=mode!=='warp';
  const check=$('#egress-form').elements.accept_terms;
  check.checked=false;check.required=mode==='warp';check.disabled=mode!=='warp';
@@ -217,23 +248,38 @@ function egressControl(server,busy,xray) {
  // Legacy mixed servers share a single WARP registration. Wait for the
  // other protocol to confirm direct egress before offering WARP here.
  const other=xray?server:xrayNode(server);
- const conflict=other?.egress_mode==='warp'||other?.applied_egress_mode==='warp';
+ const supportsWarp=!xray||xray.transport==='xhttp';
+ const conflict=supportsWarp&&(other?.egress_mode==='warp'||other?.applied_egress_mode==='warp');
  const box=node('div','egress-control');
  const title='Выход в интернет · '+protocol;
  box.setAttribute('role','group');
  box.setAttribute('aria-label',title);
- box.append(node('strong','',title),node('p','small','Последний подтверждённый режим · '+egressName(applied)));
- if(desired!==applied)box.append(node('p','small muted',`Запрошен ${egressName(desired)} · ${pending?'применяется':'не подтверждён'}`));
- if(conflict)box.append(node('p','small muted',`Для WARP сначала переключите ${xray?'AmneziaWG':'Xray'} на прямой выход и дождитесь подтверждения.`));
+ box.append(node('strong','',title),node('p','small','Последний подтверждённый режим · '+egressName(applied,source.applied_outbound_id)));
+ if(!sameEgress(source))box.append(node('p','small muted',`Запрошен ${egressName(desired,source.outbound_id)} · ${pending?'применяется':'не подтверждён'}`));
+ if(conflict)box.append(node('p','small muted',`Для WARP сначала переключите ${xray?'AmneziaWG':'Xray'} на другой выход и дождитесь подтверждения.`));
  const controls=node('div','card-actions');
- for(const [mode,label] of [['direct','Прямой выход'],['warp','Выход через WARP']]){
+ const exits=state.servers.filter(s=>!s.deleted_at&&s.outbound&&s.id!==server.id);
+ const ready=exits.filter(s=>s.outbound.state==='ready'&&!hardeningPending(s)&&!s.vpn_error);
+ const available=ready.filter(s=>desired!=='outbound'||s.id!==source.outbound_id||(!pending&&(!sameEgress(source)||failure)));
+ const modes=[['direct','Прямой выход']];
+ if(supportsWarp)modes.push(['warp','Выход через WARP']);
+ if(ready.length)modes.push(['outbound','Через свой сервер']);
+ for(const [mode,label] of modes){
   const button=node('button','button secondary',label);
   button.type='button';
   button.setAttribute('aria-haspopup','dialog');
-  const duplicate=mode===desired&&(pending||mode===applied&&!failure);
+  const duplicate=mode==='outbound'?!available.length:mode===desired&&(pending||mode===applied&&!failure);
   button.disabled=duplicate||(mode==='warp'&&conflict)||(!!xray&&hardeningPending(server));
-  button.addEventListener('click',()=>openEgress(server,xray,mode));
+  button.addEventListener('click',()=>openEgress(server,xray,mode,mode==='outbound'?available:[]));
   controls.append(button);
+ }
+ if(!ready.length){
+  controls.append(exits.length?actionButton('К выходным серверам',()=>{
+   $('#server-search').value='';
+   serverFilter='outbound';
+   renderServers();
+   $('#server-filters [data-filter="outbound"]').scrollIntoView({block:'start'});
+  }):actionButton('Добавить выходной сервер',()=>openServerForm(null,'outbound')));
  }
  box.append(controls);
  const health=state.health?.find(h=>h.server_id===server.id);
@@ -255,6 +301,7 @@ bindForm('egress',async form=>{
  }
  const path=`/api/admin/servers/${selected.id}/${selected.xray?'xray/':''}egress`;
  const data={mode:selected.mode,accept_terms:selected.mode==='warp'&&form.elements.accept_terms.checked};
+ if(selected.mode==='outbound')data.outbound_id=form.elements.outbound_id.value;
  try{await api(path,{method:'POST',body:JSON.stringify(data)});}
  catch(e){throw new Error(egressError(e.message));}
  $('#egress-dialog').close();

@@ -27,6 +27,7 @@ import (
 	"github.com/NetherQuartz/cu-chi/internal/config"
 	"github.com/NetherQuartz/cu-chi/internal/cryptobox"
 	"github.com/NetherQuartz/cu-chi/internal/deployer"
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 	"github.com/NetherQuartz/cu-chi/internal/gateway"
 	"github.com/NetherQuartz/cu-chi/internal/store"
 	"github.com/NetherQuartz/cu-chi/internal/worker"
@@ -288,6 +289,7 @@ var hostnameRE = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0
 
 func (a *App) createServer(w http.ResponseWriter, r *http.Request, s store.Session) {
 	var input struct {
+		Outbound      bool   `json:"outbound"`
 		EditRevision  int64  `json:"edit_revision"`
 		Endpoint      string `json:"endpoint"`
 		RouterIP      string `json:"router_ip"`
@@ -340,6 +342,10 @@ func (a *App) createServer(w http.ResponseWriter, r *http.Request, s store.Sessi
 	input.Hostname = strings.TrimSpace(input.Hostname)
 	if !validName(input.Name) || input.SSHPort < 1 || input.SSHPort > 65535 || !userRE.MatchString(input.SSHUser) || (net.ParseIP(input.Hostname) == nil && !hostnameRE.MatchString(input.Hostname)) {
 		apiError(w, 400, "Проверьте название, адрес и параметры SSH")
+		return
+	}
+	if input.Outbound && (isGateway || editing || !egress.ValidOutboundIP(input.Hostname)) {
+		apiError(w, 400, "Для нового выходного сервера укажите публичный IPv4")
 		return
 	}
 	if input.HostKeyPolicy == "" {
@@ -415,6 +421,9 @@ func (a *App) createServer(w http.ResponseWriter, r *http.Request, s store.Sessi
 		v.ID = r.PathValue("id")
 		v.Endpoint = input.Endpoint
 		v.EditRevision = input.EditRevision
+	}
+	if input.Outbound {
+		v.Outbound = &store.OutboundNode{}
 	}
 	var encrypted []byte
 	if len(secret) > 0 {

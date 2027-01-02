@@ -70,6 +70,9 @@ func (w *Worker) lead(ctx context.Context) {
 		if conn.Ping(ctx) != nil {
 			return
 		}
+		if w.outboundNext(ctx) {
+			continue
+		}
 		j, err := w.DB.Claim(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if err := w.HardenNext(ctx); err == nil {
@@ -175,8 +178,15 @@ func (w *Worker) Execute(ctx context.Context, j store.Job, t store.Target) error
 			return err
 		}
 	}
+	if t.EgressMode == "outbound" {
+		cfg, e := w.outboundProfile(ctx, t.ID, "awg", t.OutboundID)
+		if e != nil {
+			return e
+		}
+		warp = *cfg
+	}
 	probe := awg.NewKeys()
-	p := deployer.Payload{EgressMode: t.EgressMode, WarpConfig: warp.WireGuard, WarpAddress: warp.Address, ServerID: t.ID, Image: w.Image, Port: t.VPNPort, Generation: t.Generation, Config: s.Server(peers), WithProbe: s.Server(append(peers, awg.Peer{Public: probe.Public, PSK: probe.PSK, Address: awg.ProbeAddress})), Probe: s.Probe(probe), PublicKeys: public, Install: j.Kind == "deploy"}
+	p := deployer.Payload{EgressMode: t.EgressMode, OutboundIP: warp.OutboundIP, WarpConfig: warp.WireGuard, WarpAddress: warp.Address, ServerID: t.ID, Image: w.Image, Port: t.VPNPort, Generation: t.Generation, Config: s.Server(peers), WithProbe: s.Server(append(peers, awg.Peer{Public: probe.Public, PSK: probe.PSK, Address: awg.ProbeAddress})), Probe: s.Probe(probe), PublicKeys: public, Install: j.Kind == "deploy"}
 	return w.Remote.Apply(ctx, c, p)
 }
 

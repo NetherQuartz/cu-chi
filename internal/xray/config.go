@@ -69,12 +69,21 @@ func serverUsers(clients []string, probe, flow string) []object {
 }
 
 func Configs(k Identity, sni, probe string, clients []string) ([]byte, []byte, error) {
+	return realityConfigs(k, sni, probe, clients, nil)
+}
+
+func realityConfigs(k Identity, sni, probe string, clients []string, setExit func(object) error) ([]byte, []byte, error) {
 	users := serverUsers(clients, probe, "xtls-rprx-vision")
 	transport := func(reality object) object {
 		return object{"network": "raw", "security": "reality", "realitySettings": reality}
 	}
 	inbound := object{"listen": "0.0.0.0", "port": 8443, "protocol": "vless", "settings": object{"clients": users, "decryption": "none"}, "streamSettings": transport(object{"target": net.JoinHostPort(sni, "443"), "serverNames": []string{sni}, "privateKey": k.Private, "shortIds": []string{k.Short}})}
 	server := serverConfig(inbound)
+	if setExit != nil {
+		if err := setExit(server); err != nil {
+			return nil, nil, err
+		}
+	}
 	outbound := realityOutbound("127.0.0.1", 8443, probe, sni, k.Public, k.Short)
 	client := probeConfig(outbound)
 	a, e := json.Marshal(server)

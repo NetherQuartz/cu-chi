@@ -84,6 +84,13 @@ func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j *store.XWork) (s
 		j.StatsLabels[d.ID] = xray.StatsLabel(client)
 		clear(seed)
 	}
+	var outbound *egress.Config
+	if j.EgressMode == "outbound" {
+		outbound, e = w.outboundProfile(ctx, j.ID, "xray", j.OutboundID)
+		if e != nil {
+			return "", e
+		}
+	}
 	switch j.Transport {
 	case "xhttp":
 		site, ok := r.(siteRemote)
@@ -98,12 +105,23 @@ func (w *Worker) applyXray(ctx context.Context, r xrayRemote, j *store.XWork) (s
 				return "", err
 			}
 			warp = &cfg
+		case "outbound":
+			warp = outbound
 		case "direct":
 		default:
 			return "", errors.New("invalid XHTTP egress mode")
 		}
 		return site.ApplyXHTTP(ctx, c, j.ID, j.Revision, k, j.Domain, ids, cryptobox.ID(), j.SNI == "", warp)
 	case "reality", "":
+		if outbound != nil {
+			remote, ok := r.(interface {
+				ApplyXrayOutbound(context.Context, deployer.Credentials, string, int64, xray.Identity, string, []string, string, *egress.Config) (string, error)
+			})
+			if !ok {
+				return "", errors.New("outbound_unavailable")
+			}
+			return remote.ApplyXrayOutbound(ctx, c, j.ID, j.Revision, k, j.SNI, ids, cryptobox.ID(), outbound)
+		}
 		if j.EgressMode != "" && j.EgressMode != "direct" {
 			return "", errors.New("invalid REALITY egress mode")
 		}

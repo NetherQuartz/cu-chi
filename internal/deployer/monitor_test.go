@@ -31,6 +31,81 @@ func TestMonitoringParserRejectsTruncatedAndSensitiveOutput(t *testing.T) {
 const monitorHost = "BOOT test\nCPU 100 20\nCORES 2\nMEM 1000 400\nDISK 1000 500\nUPTIME 100\nNET eth0 1000 2000\nTUNNEL 0\n"
 const xrayEpoch = "2026-01-02T03:04:05.123456789Z"
 
+func TestMonitorOutboundListener(t *testing.T) {
+	// Execute only the listener check with a fake committed release and CLI.
+	_, tail, ok := strings.Cut(monitorScript, "\nif [[ -s /opt/cu-chi/$1/outbound/current/wg0.conf ]]; then\n")
+	block, _, end := strings.Cut(tail, "\nfi\n")
+	if !ok || !end {
+		t.Fatal("missing outbound check")
+	}
+	marker := t.TempDir() + "/wg0.conf"
+	if err := os.WriteFile(marker, []byte("marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const mock = `set -euo pipefail
+exec 3>&2
+mode=$2
+cid=$(printf '%064d' 1)
+timeout() { shift 3; "$@"; }
+docker(){
+ if [[ $1 == inspect ]]; then
+  echo inspect >&3
+  [[ $3 == *io.cuchi.outbound* && $4 == cuchi-outbound ]] || return 1
+  case $mode in
+   missing) return 1 ;;
+   foreign) echo "$cid true stranger" ;;
+   stopped) echo "$cid false owner" ;;
+   *) echo "$cid true owner" ;;
+  esac
+ else
+  echo exec >&3
+  [[ "$*" == "exec $cid wg show wg0 listen-port" ]] || return 1
+  case $mode in
+   failure) echo 51820; return 1 ;;
+   port) echo 51821 ;;
+   *) echo 51820 ;;
+  esac
+ fi
+}
+if [[ -s "$3" ]]; then
+`
+	for _, mode := range []string{"no-marker", "missing", "foreign", "stopped", "failure", "port", "ready"} {
+		t.Run(mode, func(t *testing.T) {
+			var executed strings.Builder
+			file := marker
+			if mode == "no-marker" {
+				file += ".missing"
+			}
+			cmd := exec.Command("bash", "-c", mock+block+"\nfi\n", "--", "owner", mode, file)
+			cmd.Stderr = &executed
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "inspect\n"
+			switch mode {
+			case "no-marker":
+				want = ""
+			case "failure", "port", "ready":
+				want += "exec\n"
+			}
+			if executed.String() != want {
+				t.Fatal("unexpected Docker commands", executed.String())
+			}
+			s, err := parseObservation(monitorHost+string(out)+"END\n", time.Now())
+			if err != nil || (s.OutboundListener == nil) != (mode == "no-marker") ||
+				s.OutboundListener != nil && *s.OutboundListener != (mode == "ready") {
+				t.Fatal("unexpected exit telemetry", err)
+			}
+		})
+	}
+	for _, invalid := range []string{"OUTBOUND 2\n", "OUTBOUND 1\nOUTBOUND 0\n", "OUTBOUND 1 other\n"} {
+		if _, err := parseObservation(monitorHost+invalid+"END\n", time.Now()); err == nil {
+			t.Fatal("invalid exit report accepted")
+		}
+	}
+}
+
 func TestOptionalXrayCounters(t *testing.T) {
 	const base = monitorHost + "XRAY 1\nSITE 1\nEND\n"
 	const header = "XRAY_STATS " + xrayEpoch + "\n"

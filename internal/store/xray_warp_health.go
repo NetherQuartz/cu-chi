@@ -19,8 +19,8 @@ type WarpHealth struct {
 }
 
 type XrayWarpTarget struct {
-	ID, Domain string
-	Revision   int64
+	ID, Domain, OutboundID, IP string
+	Revision                   int64
 }
 
 // Keep monitoring the installed route while a requested change is pending.
@@ -28,18 +28,24 @@ const xrayWarpActive = `s.deleted_at IS NULL AND x.transport='xhttp'
  AND x.applied_egress_mode='warp' AND x.applied>0
  AND (x.published OR EXISTS(SELECT 1 FROM gateways g WHERE g.applied_xray_id=s.id))`
 
+// Only WARP routes participate in automatic reconnects. Both kinds of
+// verified egress share the scheduler, incident streaks and admin alerts.
+const xrayVerifiedActive = `((` + xrayWarpActive + `) OR (
+ s.deleted_at IS NULL AND x.applied_egress_mode='outbound' AND x.applied>0
+ AND (x.published OR EXISTS(SELECT 1 FROM gateways g WHERE g.applied_xray_id=s.id))))`
+
 const probeIdle = `NOT EXISTS(SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.status IN ('queued','running'))
  AND NOT EXISTS(SELECT 1 FROM monitor_state m WHERE m.server_id=s.id AND m.attempted_at>now()-interval '5 minutes'
  AND m.attempted_at IS DISTINCT FROM m.succeeded_at)`
 
 func (s *Store) NextXrayWarpProbe(ctx context.Context) (XrayWarpTarget, error) {
 	var t XrayWarpTarget
-	err := s.Pool.QueryRow(ctx, `SELECT s.id::text,x.domain,x.applied
+	err := s.Pool.QueryRow(ctx, `SELECT s.id::text,x.domain,x.applied,COALESCE(x.applied_outbound_id::text,''),COALESCE((SELECT hostname FROM servers e WHERE e.id=x.applied_outbound_id AND e.deleted_at IS NULL),'')
  FROM servers s JOIN xray_nodes x ON x.server_id=s.id LEFT JOIN xray_warp_health h ON h.server_id=s.id
- WHERE `+xrayWarpActive+` AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
+ WHERE `+xrayVerifiedActive+` AND `+probeIdle+` AND (s.maintenance_until IS NULL OR s.maintenance_until<now())
  AND (h.attempted_at IS NULL OR h.revision<>x.applied OR h.attempted_at<now()-interval '2 minutes' OR
  EXISTS(SELECT 1 FROM warp_watch w WHERE w.server_id=s.id AND w.protocol='xhttp' AND w.revision=x.applied AND w.next_check<=now()))
- ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&t.ID, &t.Domain, &t.Revision)
+ ORDER BY h.attempted_at NULLS FIRST LIMIT 1`).Scan(&t.ID, &t.Domain, &t.Revision, &t.OutboundID, &t.IP)
 	return t, err
 }
 
@@ -70,9 +76,9 @@ func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at ti
 	}
 	defer tx.Rollback(ctx)
 	var eligible bool
-	err = tx.QueryRow(ctx, `SELECT `+xrayWarpActive+` AND x.applied=$2 AND x.domain=$3
+	err = tx.QueryRow(ctx, `SELECT `+xrayVerifiedActive+` AND x.applied=$2 AND x.domain=$3 AND COALESCE(x.applied_outbound_id::text,'')=$5
  AND (s.maintenance_until IS NULL OR s.maintenance_until<$4) AND `+probeIdle+`
- FROM servers s JOIN xray_nodes x ON x.server_id=s.id WHERE s.id=$1 FOR UPDATE OF s,x`, t.ID, t.Revision, t.Domain, at).Scan(&eligible)
+ FROM servers s JOIN xray_nodes x ON x.server_id=s.id WHERE s.id=$1 FOR UPDATE OF s,x`, t.ID, t.Revision, t.Domain, at, t.OutboundID).Scan(&eligible)
 	if err != nil || !eligible {
 		return err
 	}
@@ -91,9 +97,12 @@ func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at ti
 	}
 	class := warpClass(result)
 	failures, successes = probeCounts(at.Sub(last), warpClass(old), class, failures, successes)
-	reconnectFailed, err := saveWarpCheck(ctx, tx, t.ID, "xhttp", t.Revision, at, check, successes)
-	if err != nil {
-		return err
+	reconnectFailed := false
+	if t.OutboundID == "" {
+		reconnectFailed, err = saveWarpCheck(ctx, tx, t.ID, "xhttp", t.Revision, at, check, successes)
+		if err != nil {
+			return err
+		}
 	}
 	recovered := incident != "" && successes >= 2
 	open := failures >= 3 && (incident == "" || (kind == "management" && class == "data"))
@@ -105,10 +114,10 @@ func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at ti
 	}
 	if recovered {
 		_, err = tx.Exec(ctx, `INSERT INTO notifications(user_id,event_key,kind,severity,server_id,incident_id,operation)
- SELECT n.user_id,$2,'warp_recovered','info',$1,$3,'warp_xhttp'
+ SELECT n.user_id,$2,'warp_recovered','info',$1,$3,CASE WHEN $4 THEN 'outbound_xray' ELSE 'warp_xhttp' END
  FROM notifications n JOIN users u ON u.id=n.user_id
  WHERE n.incident_id=$3 AND n.kind='warp_offline' AND u.role='admin' ON CONFLICT DO NOTHING`,
-			t.ID, incident+":recovery", incident)
+			t.ID, incident+":recovery", incident, t.OutboundID != "")
 		if err != nil {
 			return err
 		}
@@ -117,7 +126,12 @@ func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at ti
 	if open {
 		incident, kind, opened = cryptobox.ID(), class, &at
 		op, severity := "warp_xhttp", "critical"
-		if class == "management" {
+		if t.OutboundID != "" {
+			op = "outbound_xray"
+			if class == "management" {
+				op, severity = "outbound_xray_check", "warning"
+			}
+		} else if class == "management" {
 			op, severity = "warp_xhttp_check", "warning"
 		} else if result == "off" {
 			op = "warp_xhttp_off"
@@ -134,8 +148,8 @@ func (s *Store) SaveXrayWarpDetails(ctx context.Context, t XrayWarpTarget, at ti
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE xray_warp_health SET revision=$2,attempted_at=$3,result=$4,failures=$5,successes=$6,
- incident_id=NULLIF($7,'')::uuid,incident_kind=$8,opened_at=$9 WHERE server_id=$1`,
-		t.ID, t.Revision, at, result, failures, successes, incident, kind, opened)
+ incident_id=NULLIF($7,'')::uuid,incident_kind=$8,opened_at=$9,outbound_id=NULLIF($10,'')::uuid WHERE server_id=$1`,
+		t.ID, t.Revision, at, result, failures, successes, incident, kind, opened, t.OutboundID)
 	if err != nil {
 		return err
 	}

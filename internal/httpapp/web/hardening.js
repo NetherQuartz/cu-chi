@@ -14,13 +14,13 @@ function originalSSHPort(server){
 function renderHardening(card,server,busy){
  const xray=state.xrayNodes.find(n=>n.id===server.id);
  const enabled=server.hardening_enabled, pending=hardeningPending(server);
- if(!server.endpoint&&!xray&&!enabled&&!pending)return;
+ if(!server.endpoint&&!xray&&!server.outbound?.applied_at&&!enabled&&!pending)return;
  const box=node('div','egress-control');
  box.append(node('strong','','Защита VPS'));
  if(pending){
   box.append(node('p','small muted',server.hardening_state==='queued'?'Изменение защиты в очереди…':'Применяем правила и проверяем доступ по SSH…'));
  }else if(originalSSHPort(server)===443){
-  box.append(node('p','small muted','Порт TCP/443 зарезервирован для Xray. Для включения защиты перенесите SSH на другой порт на VPS и обновите его в панели.'));
+  box.append(node('p','small muted','Для включения защиты перенесите SSH с TCP/443 на другой порт на VPS и обновите его в панели.'));
  }else{
   if(server.hardening_state==='failed')box.append(node('p','form-error',server.hardening_error||'Не удалось изменить защиту VPS. Проверьте доступ по SSH.'));
   if(enabled){
@@ -36,7 +36,7 @@ function renderHardening(card,server,busy){
    b.addEventListener('click',()=>openHardening(server,turnOn,!!xray));
    controls.append(b);
   };
-  button(enabled?'Изменить защиту':'Настроить защиту',true);
+  if(!server.outbound||server.outbound.applied_at)button(enabled?'Изменить защиту':'Настроить защиту',true);
   if(enabled)button('Отключить защиту',false);
   box.append(controls);
  }
@@ -57,6 +57,7 @@ function previewHardening(){
  ports.replaceChildren(node('li','',`SSH · ${ssh} · ${source}`));
  if(xray)ports.append(node('li','','Xray · TCP/443'));
  if(server.endpoint)ports.append(node('li','',`AmneziaWG · UDP/${server.vpn_port}`));
+ if(server.outbound)ports.append(node('li','',`WireGuard · UDP/${server.outbound.port}`));
 }
 function openHardening(server,enabled,xray){
  hardeningSelection={server,enabled,xray};
@@ -98,7 +99,7 @@ bindForm('hardening',async form=>{
  if(enabled){
   data.ssh_port=form.elements.ssh_port.valueAsNumber;
   data.restrict_ssh=form.elements.restrict_ssh.checked;
-  data.awg_port=server.endpoint?server.vpn_port:0;
+  data.awg_port=server.endpoint?server.vpn_port:server.outbound?.port||0;
   data.xray=xray;
  }
  const controls=$$('button[data-close],fieldset:not(:disabled),input[name=confirm]',form);

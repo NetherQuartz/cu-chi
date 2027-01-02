@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NetherQuartz/cu-chi/internal/awg"
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 )
 
 // Requires the gateway fixture (wg, dnsd, curl), Python and the pinned Xray image.
@@ -22,6 +23,12 @@ func TestXHTTPWarpPackets(t *testing.T) {
 	if fixture == "" {
 		t.Skip("set XRAY_WARP_TEST_IMAGE for isolated WireGuard packet acceptance")
 	}
+	for _, mode := range []string{"warp", "outbound"} {
+		t.Run(mode, func(t *testing.T) { xhttpWireGuardPackets(t, fixture, mode) })
+	}
+}
+
+func xhttpWireGuardPackets(t *testing.T, fixture, mode string) {
 	local, remote := awg.NewKeys(), awg.NewKeys()
 	redact := strings.NewReplacer(local.Private, "[redacted]", remote.Private, "[redacted]")
 	run := func(args ...string) string {
@@ -70,13 +77,23 @@ func TestXHTTPWarpPackets(t *testing.T) {
 		return path
 	}
 	profile := warpProfile(t, local, remote)
-	peer := fmt.Sprintf("[Interface]\nPrivateKey = %s\nListenPort = 2408\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\n", remote.Private, local.Public, profile.Address)
+	port := 2408
+	if mode == "outbound" {
+		var err error
+		profile, err = egress.NewOutbound(local.Private, remote.Public, "192.0.2.21", "172.30.0.2/32")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = 51820
+	}
+	peer := fmt.Sprintf("[Interface]\nPrivateKey = %s\nListenPort = %d\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\n", remote.Private, port, local.Public, profile.Address)
 	peerFile := write("peer.conf", []byte(peer))
-	const setup = `ip link add wg0 type wireguard
+	setup := `ip link add wg0 type wireguard
 wg setconf wg0 /peer.conf
 ip addr add 172.16.0.1/32 dev wg0
 ip link set wg0 mtu 1280 up
-ip route add 172.16.0.2/32 dev wg0
+ip route add ` + profile.Address + ` dev wg0
+ip addr add 192.0.2.21/32 dev lo
 ip addr add 162.159.192.1/32 dev lo
 ip addr add 10.77.0.8/32 dev lo
 mkdir /tmp/www

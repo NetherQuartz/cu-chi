@@ -112,7 +112,14 @@ main,.content,.inventory,.identity,.protocol,.server-card,.protocols,.ssh-librar
 .egress-control .button{white-space:normal;max-width:100%}
 .egress-control .button:disabled{cursor:not-allowed}
 #egress-dialog,#warp-history-dialog{overflow-wrap:anywhere}
-#egress-form .dialog-actions{flex-wrap:wrap}
+#egress-form .dialog-actions,#server-form .dialog-actions{flex-wrap:wrap}
+#server-outbound-help{margin-top:8px}
+#server-form .port-field{max-width:90px}
+@media(max-width:420px){
+ #server-form .form-row{display:block}
+ #server-form .form-row .port-field{max-width:none}
+}
+#egress-outbound{grid-template-columns:minmax(0,1fr)}
 #warp-history-dialog{overscroll-behavior:contain}
 #warp-history-server{font-weight:550;font-size:14px;margin-bottom:6px}
 #warp-history-list{list-style:none;padding:0;margin:16px 0 0}

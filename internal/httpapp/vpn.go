@@ -14,33 +14,57 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 )
 
-func readEgress(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (a *App) newOutboundKey(namespace string) store.OutboundKey {
+	k := awg.NewKeys()
+	return store.OutboundKey{Public: k.Public, Encrypted: a.box.Seal([]byte(k.Private), namespace)}
+}
+
+func (a *App) readEgress(w http.ResponseWriter, r *http.Request, id, proto string) (string, store.OutboundChoice, bool) {
+	var exit store.OutboundChoice
 	var v struct {
 		Mode        string `json:"mode"`
+		OutboundID  string `json:"outbound_id"`
 		AcceptTerms bool   `json:"accept_terms"`
 	}
 	if !decode(w, r, &v) {
-		return "", false
+		return "", exit, false
 	}
-	if (v.Mode != "direct" && v.Mode != "warp") || v.Mode == "warp" && !v.AcceptTerms {
+	if v.Mode == "outbound" {
+		if !uuidRE.MatchString(v.OutboundID) || v.OutboundID == id {
+			apiError(w, 400, "Выберите другой выходной сервер")
+			return "", exit, false
+		}
+		exit.ID = v.OutboundID
+		exit.Key = a.newOutboundKey(store.PeerNamespace(exit.ID, id, proto))
+	} else if (v.Mode != "direct" && v.Mode != "warp") || v.Mode == "warp" && !v.AcceptTerms || v.OutboundID != "" {
 		apiError(w, 400, "Выберите режим выхода и подтвердите условия WARP")
-		return "", false
+		return "", exit, false
 	}
-	return v.Mode, true
+	return v.Mode, exit, true
 }
 
 func (a *App) vpnRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/admin/servers/{id}/outbound", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
+		id := r.PathValue("id")
+		if !uuidRE.MatchString(id) {
+			apiError(w, 404, "Сервер не найден")
+			return
+		}
+		if !a.vpnError(w, a.db.QueueOutbound(r.Context(), s.User, id, a.newOutboundKey("outbound:"+id))) {
+			jsonResponse(w, 202, map[string]string{"status": "queued"})
+		}
+	}))
 	mux.HandleFunc("POST /api/admin/servers/{id}/egress", a.auth(true, func(w http.ResponseWriter, r *http.Request, s store.Session) {
 		id := r.PathValue("id")
 		if !uuidRE.MatchString(id) {
 			apiError(w, 404, "Сервер не найден")
 			return
 		}
-		mode, ok := readEgress(w, r)
+		mode, exit, ok := a.readEgress(w, r, id, "awg")
 		if !ok {
 			return
 		}
-		j, err := a.db.QueueEgress(r.Context(), s.User, id, mode)
+		j, err := a.db.QueueEgressVia(r.Context(), s.User, id, mode, exit)
 		if a.vpnError(w, err) {
 			return
 		}
@@ -165,6 +189,12 @@ func (a *App) vpnError(w http.ResponseWriter, err error) bool {
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		apiError(w, 404, "Не найдено")
+	} else if errors.Is(err, store.ErrOutboundInUse) {
+		apiError(w, 409, "Сначала переключите связанные VPN-серверы на другой выход и дождитесь применения.")
+	} else if errors.Is(err, store.ErrOutboundUnavailable) {
+		apiError(w, 409, "Выберите развёрнутый выходной сервер или проверьте SSH и повторите установку.")
+	} else if errors.Is(err, store.ErrOutboundDedicated) {
+		apiError(w, 409, "Для выхода нужен отдельный VPS с публичным IPv4. На нём нельзя разворачивать клиентский VPN.")
 	} else if errors.Is(err, store.ErrXrayHost) {
 		apiError(w, 400, "Для XHTTP укажите IPv4 в адресе SSH и освободите TCP-порт 443 для сайта.")
 	} else if errors.Is(err, store.ErrXrayConfig) {

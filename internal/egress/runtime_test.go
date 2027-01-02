@@ -170,6 +170,27 @@ sleep 600`
 	run("restart", server)
 	ready(server)
 	transfer()
+	// Moving from a WARP registration to another WG peer must replace
+	// both the key and the tunnel source, without direct fallback.
+	managed := awg.NewKeys()
+	mode := "outbound-" + strings.Repeat("a", 64)
+	write(mode+"-address", "172.30.0.2/32\n")
+	write(mode+".conf", peerConfig(managed.Private, wgExit.Public, ip(exit)+":51821"))
+	run("exec", exit, "wg", "set", "wg0", "peer", managed.Public, "allowed-ips", "172.30.0.2/32")
+	run("exec", exit, "ip", "route", "add", "172.30.0.2/32", "dev", "wg0")
+	run("exec", exit, "iptables", "-t", "nat", "-A", "POSTROUTING", "-s", "172.30.0.2/32", "-o", "eth0", "-j", "MASQUERADE")
+	switchTo(mode)
+	transfer()
+	if addresses := run("exec", server, "ip", "-o", "-4", "addr", "show", "dev", "warp0"); strings.Contains(addresses, "172.16.") || !strings.Contains(addresses, "172.30.0.2/32") {
+		t.Fatal("prior tunnel source survived exit switch")
+	}
+	run("restart", server)
+	ready(server)
+	transfer()
+	run("exec", exit, "wg", "set", "wg0", "peer", managed.Public, "remove")
+	deny()
+	switchTo("warp")
+	transfer()
 	if before != run("exec", server, "awg", "show", "awg0", "public-key") {
 		t.Fatal("AWG identity changed")
 	}

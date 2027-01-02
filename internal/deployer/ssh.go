@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	_ "embed"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -38,6 +40,7 @@ type Credentials struct {
 }
 type Payload struct {
 	EgressMode, WarpConfig, WarpAddress string
+	OutboundIP                          string
 	ServerID, Image                     string
 	Port                                int
 	Generation                          int64
@@ -158,7 +161,7 @@ func runWithOutputLimit(ctx context.Context, c *ssh.Client, user, script string,
 		if strings.Contains(out.b.String(), "CUCHI_ERROR_xhttp_busy") {
 			return "", errors.New("xhttp_busy")
 		}
-		for _, code := range []string{"xhttp_rollback_failed", "xhttp_tls_failed", "xhttp_proxy_failed", "xhttp_port_busy", "xhttp_site_failed", "xhttp_runtime_failed", "guard_prerequisites", "guard_owner", "guard_busy", "guard_drift", "guard_conflict", "guard_port", "guard_rules", "guard_expired", "xray_probe_failed", "egress_rollback_failed", "warp_registration_failed", "warp_configuration_invalid", "warp_egress_failed", "root_required", "ubuntu_lts_required", "amd64_required", "tun_unavailable", "active_ufw", "foreign_container", "foreign_network", "stale_generation", "runtime_start_failed", "gateway_lan_ip_missing", "wireguard_module_missing", "gateway_dedicated_vm_required", "gateway_egress_failed", "gateway_dns_failed", "gateway_https_failed"} {
+		for _, code := range []string{"xhttp_rollback_failed", "xhttp_tls_failed", "xhttp_proxy_failed", "xhttp_port_busy", "xhttp_site_failed", "xhttp_runtime_failed", "guard_prerequisites", "guard_owner", "guard_busy", "guard_drift", "guard_conflict", "guard_port", "guard_rules", "guard_expired", "egress_rollback_failed", "xray_probe_failed", "outbound_ip_mismatch", "outbound_egress_failed", "outbound_configuration_invalid", "warp_registration_failed", "warp_configuration_invalid", "warp_egress_failed", "root_required", "ubuntu_lts_required", "amd64_required", "tun_unavailable", "active_ufw", "foreign_container", "foreign_network", "stale_generation", "runtime_start_failed", "gateway_lan_ip_missing", "wireguard_module_missing", "gateway_dedicated_vm_required", "gateway_egress_failed", "gateway_dns_failed", "gateway_https_failed"} {
 			if strings.Contains(out.b.String(), "CUCHI_ERROR_"+code) {
 				return "", errors.New(code)
 			}
@@ -186,11 +189,27 @@ func (SSH) Apply(ctx context.Context, c Credentials, p Payload) error {
 	if p.EgressMode == "" {
 		p.EgressMode = "direct"
 	}
-	if p.EgressMode != "direct" && p.EgressMode != "warp" {
+	modeFile := p.EgressMode
+	switch p.EgressMode {
+	case "outbound":
+		cfg := egress.Config{WireGuard: p.WarpConfig, Address: p.WarpAddress, OutboundIP: p.OutboundIP}
+		if _, _, _, err := cfg.WireGuardPeer(); err != nil || p.OutboundIP == "" || p.OutboundIP == c.Host {
+			return errors.New("outbound_configuration_invalid")
+		}
+		// Commit the key and its /32 together by replacing a single pointer.
+		// A later change of exit must never overwrite rollback material.
+		modeFile = fmt.Sprintf("outbound-%x", sha256.Sum256([]byte(cfg.WireGuard+cfg.Address)))
+	case "warp":
+		cfg := egress.Config{WireGuard: p.WarpConfig, Address: p.WarpAddress}
+		if _, _, _, err := cfg.WireGuardPeer(); err != nil || p.OutboundIP != "" {
+			return errors.New("warp_configuration_invalid")
+		}
+	case "direct":
+		if p.OutboundIP != "" || p.WarpConfig != "" || p.WarpAddress != "" {
+			return errors.New("invalid egress mode")
+		}
+	default:
 		return errors.New("invalid egress mode")
-	}
-	if p.EgressMode == "warp" && (p.WarpConfig == "" || p.WarpAddress == "") {
-		return errors.New("warp_configuration_invalid")
 	}
 	if !idRE.MatchString(p.ServerID) || !ValidImage(p.Image) || p.Port < 1 || p.Port > 65535 || p.Generation < 1 {
 		return errors.New("invalid deployment configuration")
@@ -209,7 +228,7 @@ func (SSH) Apply(ctx context.Context, c Credentials, p Payload) error {
 	}
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
-	for _, f := range []struct{ name, data string }{{"egress-mode", p.EgressMode + "\n"}, {"warp.conf", p.WarpConfig}, {"warp-address", p.WarpAddress + "\n"}, {"awg0.conf", p.Config}, {"with-probe.conf", p.WithProbe}, {"probe.conf", p.Probe}, {"peers", strings.Join(p.PublicKeys, "\n") + trailing(p.PublicKeys)}} {
+	for _, f := range []struct{ name, data string }{{"egress-mode", modeFile + "\n"}, {"warp.conf", p.WarpConfig}, {"warp-address", p.WarpAddress + "\n"}, {"awg0.conf", p.Config}, {"with-probe.conf", p.WithProbe}, {"probe.conf", p.Probe}, {"peers", strings.Join(p.PublicKeys, "\n") + trailing(p.PublicKeys)}} {
 		if err = tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0600, Size: int64(len(f.data))}); err != nil {
 			return err
 		}
@@ -224,7 +243,7 @@ func (SSH) Apply(ctx context.Context, c Credentials, p Payload) error {
 	if p.Install {
 		mode = "deploy"
 	}
-	out, err := run(ctx, client, c.User, apply, []string{p.ServerID, p.Image, strconv.Itoa(p.Port), fmt.Sprint(p.Generation), mode}, b.Bytes())
+	out, err := run(ctx, client, c.User, apply, []string{p.ServerID, p.Image, strconv.Itoa(p.Port), fmt.Sprint(p.Generation), mode, p.OutboundIP}, b.Bytes())
 	if err == nil && !strings.Contains(out, "CUCHI_APPLY_OK") {
 		return errors.New("deployment acknowledgement missing")
 	}

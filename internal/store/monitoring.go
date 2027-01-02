@@ -24,9 +24,12 @@ type Monitor struct {
 	History      []telemetry.Point       `json:"history,omitempty"`
 }
 
+const monitorOutbound = `EXISTS(SELECT 1 FROM outbound_nodes o WHERE o.server_id=s.id AND o.applied>0)`
+
 // Keep historical hosts observable for delayed revocations. Alert only for a
 // current service, a usable peer, or a gateway that still uses this server.
 const monitorActive = `(
+ ` + monitorOutbound + ` OR
  EXISTS(SELECT 1 FROM vpn_preferences WHERE default_server_id=s.id)
  OR EXISTS(SELECT 1 FROM profiles ap WHERE ap.server_id=s.id AND ap.desired AND ap.state='ready')
  OR EXISTS(SELECT 1 FROM xray_nodes x WHERE x.server_id=s.id AND x.published AND x.applied>0)
@@ -39,7 +42,7 @@ func (s *Store) NextMonitor(ctx context.Context) (string, error) {
 	err := s.Pool.QueryRow(ctx, `WITH candidates AS (
  SELECT s.id,m.attempted_at,m.failures,`+monitorActive+` AS active
  FROM servers s LEFT JOIN monitor_state m ON m.server_id=s.id WHERE s.deleted_at IS NULL
- AND (s.applied_generation>0 OR EXISTS (SELECT 1 FROM xray_nodes x WHERE x.server_id=s.id AND x.applied>0))
+ AND (s.applied_generation>0 OR `+monitorOutbound+` OR EXISTS (SELECT 1 FROM xray_nodes x WHERE x.server_id=s.id AND x.applied>0))
  AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.server_id=s.id AND j.status IN ('queued','running'))
  )
  SELECT id::text FROM candidates WHERE attempted_at IS NULL OR attempted_at<now()-
@@ -59,14 +62,14 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 	defer tx.Rollback(ctx)
 	// Lock in the same order as Maintenance. An extra counter snapshot during
 	// reconciliation is useful for traffic accounting, not for issuing alerts.
-	var eligible, managementIncident, active bool
+	var eligible, managementIncident, active, deployedExit bool
 	var transport string
 	err = tx.QueryRow(ctx, `SELECT s.deleted_at IS NULL AND (s.maintenance_until IS NULL OR s.maintenance_until<$2)
  AND NOT EXISTS(SELECT 1 FROM jobs WHERE server_id=s.id AND status IN ('queued','running')),
- `+monitorActive+`,
+ `+monitorActive+`, `+monitorOutbound+`,
  COALESCE((SELECT x.transport FROM xray_nodes x WHERE x.server_id=s.id AND x.applied>0),''),
  EXISTS(SELECT 1 FROM health_state h WHERE h.server_id=s.id AND h.incident_id IS NOT NULL AND h.incident_kind IN ('management','host_key_mismatch','configuration'))
- FROM servers s WHERE s.id=$1 FOR UPDATE`, id, v.At).Scan(&eligible, &active, &transport, &managementIncident)
+ FROM servers s WHERE s.id=$1 FOR UPDATE`, id, v.At).Scan(&eligible, &active, &deployedExit, &transport, &managementIncident)
 	if err != nil {
 		return err
 	}
@@ -98,10 +101,15 @@ func (s *Store) SaveObservation(ctx context.Context, id string, v telemetry.Samp
 	}
 	check := v.Reachability
 	v.Reachability = nil
+	if !deployedExit {
+		v.OutboundListener = nil
+	}
 	point := telemetry.Between(v, previous)
 	switch {
 	case failure != "":
 		point = telemetry.Point{Sample: telemetry.Sample{At: v.At}, Issue: failure, Missing: true}
+	case deployedExit && (v.OutboundListener == nil || !*v.OutboundListener):
+		point.Issue = "outbound_unverified"
 	case transport != "" && v.Xray != nil && !*v.Xray:
 		point.Issue = "xray_stopped"
 	case transport == "xhttp" && v.Site != nil && !*v.Site:

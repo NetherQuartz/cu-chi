@@ -69,9 +69,10 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 		return err
 	}
 	var method, endpoint, oldHost string
-	var xhttp bool
+	var xhttp, dedicated bool
+	var pin string
 	var revision int64
-	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision,EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp'),hostname FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision, &xhttp, &oldHost)
+	err = tx.QueryRow(ctx, "SELECT ssh_auth_method,endpoint,edit_revision,EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=$1 AND transport='xhttp'),hostname,host_key_fingerprint,EXISTS(SELECT 1 FROM outbound_nodes WHERE server_id=$1) FROM servers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", v.ID).Scan(&method, &endpoint, &revision, &xhttp, &oldHost, &pin, &dedicated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -80,6 +81,20 @@ func (s *Store) EditServer(ctx context.Context, u User, v Server, encrypted []by
 	}
 	if revision != v.EditRevision || (endpoint == "") != (v.Endpoint == "") {
 		return ErrServerChanged
+	}
+	if err = checkOutboundHost(ctx, tx, v.ID, v.Hostname, pin, dedicated); err != nil {
+		return err
+	}
+	if dedicated && oldHost != v.Hostname {
+		if err = canDetachExit(ctx, tx, v.ID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "UPDATE outbound_nodes SET state='new',applied=0,applied_at=NULL,error='' WHERE server_id=$1", v.ID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "UPDATE servers SET vpn_state='new' WHERE id=$1", v.ID); err != nil {
+			return err
+		}
 	}
 	if xhttp && !validXHTTPHost(v.Hostname, v.SSHPort) {
 		return ErrXrayHost
@@ -122,7 +137,10 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 	if err = checkGuardChange(ctx, tx, id, 0); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE servers SET deleted_at=now(),vpn_state='deleted',ssh_key_id=NULL,encrypted_private_key=NULL,
+	if err = canDetachExit(ctx, tx, id); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE servers SET deleted_at=now(),egress_mode='direct',applied_egress_mode='direct',outbound_id=NULL,applied_outbound_id=NULL,vpn_state='deleted',ssh_key_id=NULL,encrypted_private_key=NULL,
  encrypted_vpn_settings=NULL,encrypted_warp_config=NULL,vpn_error='' WHERE id=$1 AND deleted_at IS NULL`, id)
 	if err != nil {
 		return err
@@ -131,6 +149,7 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 		return ErrNotFound
 	}
 	for _, stmt := range []string{
+		"UPDATE outbound_nodes SET state='deleted',encrypted_key=NULL,public_key=NULL,error='' WHERE server_id=$1",
 		"DELETE FROM server_hardening WHERE server_id=$1",
 		"DELETE FROM pending_device_removals WHERE server_id=$1",
 		"UPDATE vpn_preferences SET default_server_id=NULL WHERE default_server_id=$1",
@@ -149,6 +168,9 @@ func (s *Store) DeleteServer(ctx context.Context, u User, id string) error {
 		if _, err = tx.Exec(ctx, stmt, id); err != nil {
 			return err
 		}
+	}
+	if err = pruneOutbound(ctx, tx, id, ""); err != nil {
+		return err
 	}
 	if err = pruneRevokedXDevices(ctx, tx); err != nil {
 		return err

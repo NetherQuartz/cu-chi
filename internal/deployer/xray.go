@@ -6,13 +6,17 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"github.com/NetherQuartz/cu-chi/internal/xray"
 	"strconv"
 	"strings"
+
+	"github.com/NetherQuartz/cu-chi/internal/egress"
+	"github.com/NetherQuartz/cu-chi/internal/xray"
 )
 
 //go:embed xray.sh
-var xrayApply string
+var xrayTemplate string
+
+var xrayApply = strings.Replace(xrayTemplate, "# XRAY_EGRESS", xrayEgress, 1)
 
 // Initial target selection runs from the VPS, so DNS, certificate verification,
 // TLS 1.3 and negotiated HTTP/2 reflect that server's outbound connectivity.
@@ -22,7 +26,18 @@ for host in www.microsoft.com www.apple.com www.cloudflare.com; do
  if grep -q 'ALPN protocol: h2' <<<"$result"; then echo "$host"; fi
 done`
 
-func (SSH) ApplyXray(ctx context.Context, c Credentials, id string, revision int64, k xray.Identity, sni string, users []string, probe string) (string, error) {
+func (ssh SSH) ApplyXray(ctx context.Context, c Credentials, id string, revision int64, k xray.Identity, sni string, users []string, probe string) (string, error) {
+	return ssh.ApplyXrayOutbound(ctx, c, id, revision, k, sni, users, probe, nil)
+}
+
+func (SSH) ApplyXrayOutbound(ctx context.Context, c Credentials, id string, revision int64, k xray.Identity, sni string, users []string, probe string, profile *egress.Config) (string, error) {
+	mode := "direct"
+	if profile != nil {
+		if !egress.ValidOutboundIP(profile.OutboundIP) || profile.OutboundIP == c.Host {
+			return "", errors.New("outbound_configuration_invalid")
+		}
+		mode = "outbound:" + profile.OutboundIP
+	}
 	if !idRE.MatchString(id) || revision <= 0 {
 		return "", errors.New("invalid Xray deployment")
 	}
@@ -49,10 +64,16 @@ func (SSH) ApplyXray(ctx context.Context, c Credentials, id string, revision int
 		return "", errors.New("xray_target_unavailable")
 	}
 	for _, target := range targets {
-		server, cl, e := xray.Configs(k, target, probe, users)
+		var server, cl []byte
+		if profile == nil {
+			server, cl, e = xray.Configs(k, target, probe, users)
+		} else {
+			server, cl, e = xray.RealityOutboundConfigs(k, target, probe, users, *profile)
+		}
 		if e != nil {
 			return "", e
 		}
+		defer clear(server)
 		var b bytes.Buffer
 		tw := tar.NewWriter(&b)
 		for _, file := range []struct {
@@ -69,7 +90,8 @@ func (SSH) ApplyXray(ctx context.Context, c Credentials, id string, revision int
 		if e = tw.Close(); e != nil {
 			return "", e
 		}
-		out, e := run(ctx, client, c.User, xrayApply, []string{id, strconv.FormatInt(revision, 10), xray.Image}, b.Bytes())
+		out, e := run(ctx, client, c.User, xrayApply, []string{id, strconv.FormatInt(revision, 10), xray.Image, mode, k.Public}, b.Bytes())
+		clear(b.Bytes())
 		if e != nil {
 			if e.Error() == "xray_probe_failed" && sni == "" {
 				continue

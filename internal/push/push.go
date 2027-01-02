@@ -129,6 +129,12 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 	case "warp_offline":
 		title = "Xray · Сбой проверки WARP"
 		switch detail.Operation {
+		case "outbound_xray":
+			title = "Xray · Не подтверждён выход через сервер"
+			body = "Проверьте связь с выходным сервером и его адрес."
+		case "outbound_xray_check":
+			title = "Xray · Не удалось проверить выход"
+			body = "Проверьте доступ к VPS и настройки Xray."
 		case "warp_xhttp_failed":
 			body = "После переподключения WARP проверка выхода в интернет снова не прошла."
 		case "warp_xhttp_partial":
@@ -143,7 +149,15 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 	case "warp_recovered":
 		title = "Xray · Выход через WARP подтверждён"
 		body = "Проверка XHTTP снова проходит успешно."
+		if detail.Operation == "outbound_xray" {
+			title = "Xray · Выход восстановлен"
+			body = "Проверка через выходной сервер снова проходит успешно."
+		}
 	case "outage":
+		if detail.Operation == "outbound_awg" {
+			title = "AmneziaWG · Не подтверждён выход через сервер"
+			body = "Проверьте связь с выходным сервером и его адрес."
+		}
 		if awgWarp {
 			title = "AmneziaWG · Сбой проверки WARP"
 			body = "Не удалось подтвердить работу туннеля и выхода через WARP. Подробности в панели."
@@ -152,6 +166,10 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 			}
 		}
 	case "recovery":
+		if detail.Operation == "outbound_awg" {
+			title = "AmneziaWG · Выход восстановлен"
+			body = "Проверка через выходной сервер снова проходит успешно."
+		}
 		if awgWarp {
 			title = "AmneziaWG · Выход через WARP подтверждён"
 			body = "Проверка туннеля снова проходит успешно."
@@ -187,6 +205,8 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 			body = "Подключение остановлено. Сверьте отпечаток через консоль провайдера."
 		case "check":
 			body = "Не удалось проверить SSH."
+		case "outbound":
+			body = "Не удалось применить настройки выходного сервера. Проверьте его карточку."
 		case "deploy":
 			body = "Не удалось развернуть AmneziaWG."
 		case "sync":
@@ -199,7 +219,7 @@ func Payload(id, kind, severity string, details ...Context) []byte {
 		}
 	}
 	if kind == "job_failed" || kind == "management" || kind == "host_offline" || kind == "host_recovered" ||
-		kind == "warp_offline" || kind == "warp_recovered" || kind == "warp_reconnect_failed" || awgWarp {
+		kind == "warp_offline" || kind == "warp_recovered" || kind == "warp_reconnect_failed" || awgWarp || detail.Operation == "outbound_awg" {
 		if server := pushLabel(detail.ServerName, 60); server != "" {
 			title += " · " + server
 		}

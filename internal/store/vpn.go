@@ -45,7 +45,7 @@ type Job struct {
 }
 type Target struct {
 	Server
-	XHTTPDomain                                    string
+	XHTTPDomain, AppliedOutboundIP                 string
 	EncryptedKey, EncryptedSettings, EncryptedWarp []byte
 	Generation                                     int64
 	Profiles                                       []Profile
@@ -314,10 +314,11 @@ func (s *Store) Target(ctx context.Context, id string) (Target, error) {
 	}
 	defer tx.Rollback(ctx)
 	var t Target
-	err = tx.QueryRow(ctx, `SELECT s.id::text,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,COALESCE(k.encrypted_private_key,s.encrypted_private_key),s.encrypted_vpn_settings,s.endpoint,s.vpn_port,s.desired_generation,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),s.egress_mode,s.applied_egress_mode,s.encrypted_warp_config,
+	err = tx.QueryRow(ctx, `SELECT s.id::text,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,COALESCE(k.encrypted_private_key,s.encrypted_private_key),s.encrypted_vpn_settings,s.endpoint,s.vpn_port,s.desired_generation,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),s.egress_mode,s.applied_egress_mode,s.encrypted_warp_config,COALESCE(s.outbound_id::text,''),COALESCE(s.applied_outbound_id::text,''),
+ COALESCE((SELECT hostname FROM servers e WHERE e.id=s.applied_outbound_id AND e.deleted_at IS NULL),''),
  COALESCE((SELECT n.domain FROM xray_nodes n WHERE n.server_id=s.id AND n.transport='xhttp' AND n.applied>0
  AND (n.published OR EXISTS(SELECT 1 FROM gateways g WHERE g.applied_xray_id=s.id))),'')
- FROM servers s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id WHERE s.id=$1 AND s.deleted_at IS NULL`, id).Scan(&t.ID, &t.Hostname, &t.SSHPort, &t.SSHUser, &t.Fingerprint, &t.EncryptedKey, &t.EncryptedSettings, &t.Endpoint, &t.VPNPort, &t.Generation, &t.AuthMethod, &t.SSHKeyID, &t.EgressMode, &t.AppliedEgressMode, &t.EncryptedWarp, &t.XHTTPDomain)
+ FROM servers s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id WHERE s.id=$1 AND s.deleted_at IS NULL`, id).Scan(&t.ID, &t.Hostname, &t.SSHPort, &t.SSHUser, &t.Fingerprint, &t.EncryptedKey, &t.EncryptedSettings, &t.Endpoint, &t.VPNPort, &t.Generation, &t.AuthMethod, &t.SSHKeyID, &t.EgressMode, &t.AppliedEgressMode, &t.EncryptedWarp, &t.OutboundID, &t.AppliedOutboundID, &t.AppliedOutboundIP, &t.XHTTPDomain)
 	if err != nil {
 		return t, err
 	}
@@ -359,7 +360,10 @@ func (s *Store) Jobs(ctx context.Context) ([]Job, error) {
 }
 func (s *Store) Claim(ctx context.Context) (Job, error) {
 	var j Job
-	err := s.Pool.QueryRow(ctx, `UPDATE jobs SET status='running',stage='connecting',started_at=now(),attempts=attempts+1,run_token=gen_random_uuid() WHERE id=(SELECT id FROM jobs WHERE status='queued' AND run_after<=now() ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id::text,server_id::text,kind,attempts,run_token::text,migration_only`).Scan(&j.ID, &j.ServerID, &j.Kind, &j.Attempts, &j.RunToken, &j.MigrationOnly)
+	err := s.Pool.QueryRow(ctx, `UPDATE jobs SET status='running',stage='connecting',started_at=now(),attempts=attempts+1,run_token=gen_random_uuid() WHERE id=(SELECT id FROM jobs q WHERE status='queued' AND run_after<=now()
+ AND (q.kind='check' OR NOT EXISTS(SELECT 1 FROM servers s JOIN outbound_links l ON l.entry_id=s.id AND l.exit_id=s.outbound_id
+ JOIN outbound_nodes o ON o.server_id=l.exit_id WHERE s.id=q.server_id AND l.protocol='awg'
+ AND l.generation>o.applied AND o.state IN ('queued','running'))) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id::text,server_id::text,kind,attempts,run_token::text,migration_only`).Scan(&j.ID, &j.ServerID, &j.Kind, &j.Attempts, &j.RunToken, &j.MigrationOnly)
 	return j, err
 }
 func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) error {
@@ -423,8 +427,19 @@ func (s *Store) Finish(ctx context.Context, j Job, t Target, failure string) err
 				err = retryDeviceRemoval(ctx, tx, j.ServerID)
 			}
 		} else {
-			_, err = tx.Exec(ctx, "UPDATE servers SET vpn_state='ready',vpn_error='',applied_generation=$2,applied_egress_mode=$3,checked_at=now() WHERE id=$1", j.ServerID, t.Generation, t.EgressMode)
+			_, err = tx.Exec(ctx, "UPDATE servers SET vpn_state='ready',vpn_error='',applied_generation=$2,applied_egress_mode=$3,applied_outbound_id=NULLIF($4,'')::uuid,checked_at=now() WHERE id=$1", j.ServerID, t.Generation, t.EgressMode, t.OutboundID)
 			if err != nil {
+				return err
+			}
+			// Do not carry a WARP or previous exit outage into the new path.
+			// Profile-only syncs retain the incident and its counters.
+			if _, err = tx.Exec(ctx, `WITH previous AS (
+ DELETE FROM health_state WHERE server_id=$1 AND outbound_id IS DISTINCT FROM NULLIF($2,'')::uuid RETURNING incident_id
+ ) UPDATE notifications SET expires_at=LEAST(expires_at,now())
+ WHERE kind IN ('outage','management') AND incident_id IN (SELECT incident_id FROM previous)`, j.ServerID, t.OutboundID); err != nil {
+				return err
+			}
+			if err = pruneOutbound(ctx, tx, j.ServerID, "awg"); err != nil {
 				return err
 			}
 			if t.EgressMode != "warp" {

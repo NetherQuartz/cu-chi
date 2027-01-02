@@ -43,7 +43,11 @@ func (w *Worker) probeNext(ctx context.Context) {
 			defer clear(raw)
 			var settings awg.Settings
 			if json.Unmarshal(raw, &settings) == nil {
-				result = remote.ProbeAWGDetails(op, c, id, t.Generation, settings, t.AppliedEgressMode)
+				expected := t.AppliedEgressMode
+				if expected == "outbound" {
+					expected += ":" + t.AppliedOutboundIP
+				}
+				result = remote.ProbeAWGDetails(op, c, id, t.Generation, settings, expected)
 			}
 		}
 	}
@@ -78,7 +82,15 @@ func (w *Worker) probeXHTTPWarpNext(ctx context.Context) {
 	if c, key, err := w.credentials(t); err == nil {
 		defer clear(key)
 		op, cancel := context.WithTimeout(ctx, 55*time.Second)
-		result = remote.ProbeXHTTPWarpDetails(op, c, target.ID, target.Revision, target.Domain)
+		if target.OutboundID != "" {
+			if r, ok := w.Remote.(interface {
+				ProbeXrayOutboundDetails(context.Context, deployer.Credentials, string, int64, string, string) deployer.WarpCheck
+			}); ok {
+				result = r.ProbeXrayOutboundDetails(op, c, target.ID, target.Revision, target.Domain, target.IP)
+			}
+		} else {
+			result = remote.ProbeXHTTPWarpDetails(op, c, target.ID, target.Revision, target.Domain)
+		}
 		cancel()
 	}
 	save, done := context.WithTimeout(ctx, 5*time.Second)

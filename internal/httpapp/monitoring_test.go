@@ -369,6 +369,68 @@ func TestXrayOnlyMonitoringAndMaintenance(t *testing.T) {
 	}
 }
 
+func TestOutboundMonitoringNeedsOwnListener(t *testing.T) {
+	ctx := context.Background()
+	a, admin, entry, w, _ := vpnSetup(t)
+	user := account(t, a, "user")
+	exit := exitFixture(t, a, admin, w, 17)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	up, down := true, false
+	poll := func(id string, listener *bool) store.Monitor {
+		t.Helper()
+		at = at.Add(time.Minute)
+		sample := telemetry.Sample{At: at, CPU: 1234, OutboundListener: listener}
+		if err := a.db.SaveObservation(ctx, id, sample, ""); err != nil {
+			t.Fatal(err)
+		}
+		items, err := a.db.Monitors(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range items {
+			if m.ServerID == id {
+				if m.Latest == nil || m.Latest.Missing || m.Latest.CPU != 1234 {
+					t.Fatal("listener check lost SSH telemetry")
+				}
+				return m
+			}
+		}
+		t.Fatal("missing host sample")
+		return store.Monitor{}
+	}
+	for _, id := range []string{entry, exit} {
+		if m := poll(id, &up); m.Latest.OutboundListener != nil || m.Error != "" {
+			t.Fatal("exit reported on non-exit host")
+		}
+	}
+	confirmExit(t, a, exit, 0)
+	if m := poll(exit, nil); m.Error != "outbound_unverified" || m.Latest.OutboundListener != nil {
+		t.Fatal("missing configuration was counted as a healthy exit")
+	}
+	if m := poll(exit, &down); m.Error != "outbound_unverified" || m.Incident {
+		t.Fatal("exit incident debounce failed")
+	}
+	if m := poll(exit, &down); m.Error != "outbound_unverified" || !m.Incident {
+		t.Fatal("failed exit was confused with healthy Docker host")
+	}
+	notices, err := a.db.Inbox(ctx, admin.user)
+	if err != nil || len(notices) != 1 || notices[0].Kind != "host_offline" {
+		t.Fatal("missing host alert", err)
+	}
+	if m := poll(exit, &up); !m.Incident {
+		t.Fatal("one observation ended the incident")
+	}
+	if m := poll(exit, &up); m.Error != "" || m.Incident || m.Latest.OutboundListener == nil || !*m.Latest.OutboundListener {
+		t.Fatal("listener did not recover")
+	}
+	if n, err := a.db.UnreadCount(ctx, admin.user); err != nil || n != 2 {
+		t.Fatal("missing host recovery", err)
+	}
+	if n, err := a.db.UnreadCount(ctx, user.user); err != nil || n != 0 {
+		t.Fatal("host alert escaped admin audience", err)
+	}
+}
+
 func TestXHTTPReachabilityDuringSSHFailureAndDNSMismatch(t *testing.T) {
 	ctx := context.Background()
 	a, admin, id := monitoredXHTTPServer(t)

@@ -124,6 +124,17 @@ httpd.serve_forever()
 			t.Fatal(good.Diagnostics)
 		}
 	}
+	managed := func(ip string) *exec.Cmd {
+		args := append(base, "--rm", "--log-driver", "none", "--name", prefix+"-probe",
+			"--env", "CUCHI_EXPECT_WARP=outbound:"+ip, "--env", "CURL_CA_BUNDLE=/config/root.pem",
+			"--entrypoint", "/usr/local/bin/cuchi-probe", image)
+		return exec.CommandContext(t.Context(), "docker", args...)
+	}
+	// The AWS and Cloudflare observations in this fixture disagree. Even
+	// a positive trace must not hide a second unexpected exit address.
+	if managed("192.0.2.14").Run() == nil {
+		t.Fatal("managed exit accepted contradictory authenticated responses")
+	}
 	// The three numeric controls have distinct routes in this fixture.
 	filter := func(match string) {
 		t.Helper()
@@ -138,6 +149,10 @@ httpd.serve_forever()
 	google := probe("data", "trace", 3)
 	if google.Diagnostics.DNS["8.8.8.8"] != "ok" || google.TraceIP != "" {
 		t.Fatal(google.Diagnostics)
+	}
+	// With the two traces blocked the AWS check must still use tunnel DNS.
+	if err := managed("198.51.100.11").Run(); err != nil {
+		t.Fatal("managed exit could not verify the AWS address through AWG", err)
 	}
 	filter("-p udp --dport 53")
 	if dns := probe("data", "dns", 0); dns.Diagnostics.HTTPS["numeric"] != "ok" {

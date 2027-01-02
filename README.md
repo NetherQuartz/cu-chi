@@ -9,6 +9,7 @@ The owner has confirmed Synology SSO, AmneziaWG and Xray subscriptions, ordinary
 - Synology OIDC login with group-based administrator and user roles.
 - Searchable device inventory with separate AmneziaWG and Xray controls. Administrators start with their own devices and can switch to everyone’s.
 - [Xray deployment](docs/xray.md) with REALITY or a dedicated XHTTP + TLS site, private administrator testing and explicit publication.
+- [Dedicated WireGuard exit servers](docs/outbound.md) for individual AmneziaWG, XHTTP and REALITY nodes, with expected IP checks and no automatic direct fallback.
 - [Optional VPS firewall and verified SSH port changes](docs/vps-hardening.md) with a per-server management IP restriction and rollback.
 - Administrator-only VPS inventory with encrypted passwords/private keys, reusable SSH keys and pinned host fingerprints (automatic first-use pinning or a manually verified pin).
 - Semi-automatic Ubuntu 24.04 / 26.04 LTS amd64 deployment, durable retries and main-server selection.

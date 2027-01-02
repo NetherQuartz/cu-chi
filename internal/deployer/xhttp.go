@@ -32,7 +32,12 @@ func SiteMatches(body []byte) bool {
 }
 
 //go:embed xhttp.sh
-var xhttpApply string
+var xhttpTemplate string
+
+//go:embed xray_egress.sh
+var xrayEgress string
+
+var xhttpApply = strings.Replace(xhttpTemplate, "# XRAY_EGRESS", xrayEgress, 1)
 
 // Let the installer start a stopped daemon or restore missing containers.
 // A wedged daemon can stall even read-only commands for the entire job.
@@ -108,6 +113,12 @@ func (SSH) ApplyXHTTP(ctx context.Context, c Credentials, id string, revision in
 	mode := "direct"
 	if warp != nil {
 		mode = "warp"
+		if warp.OutboundIP != "" {
+			if warp.OutboundIP == c.Host {
+				return "", errors.New("outbound_configuration_invalid")
+			}
+			mode = "outbound:" + warp.OutboundIP
+		}
 		server, cl, err = xray.XHTTPWarpConfigs(domain, k.Short, probe, users, *warp)
 	} else {
 		server, cl, err = xray.XHTTPConfigs(domain, k.Short, probe, users)

@@ -304,7 +304,8 @@ function inGroup(server,filter){
  case 'live':return true;
  case 'awg':return !!server.endpoint;
  case 'xray':return !!xrayNode(server);
- case 'new':return !server.endpoint&&!xrayNode(server);
+ case 'outbound':return !!server.outbound;
+ case 'new':return !server.endpoint&&!xrayNode(server)&&!server.outbound;
  default:return false;
  }
 }
@@ -324,10 +325,39 @@ function renderServers(){
  const emptyTab=serverFilter==='archive'?'Архив пуст':'Нет серверов в этой группе';
  $('#server-empty h2').textContent=query?'Ничего не найдено':emptyTab;
  $('#empty-add-server').hidden=!!query||serverFilter==='archive';
- const snapshot=JSON.stringify([visible,state.xrayNodes,state.health,state.monitors,state.jobs,state.sshKeys,Math.floor(Date.now()/60000)]);
+ // Routes can change when a server outside the active filter is updated.
+ const snapshot=JSON.stringify([visible.map(s=>s.id),state.servers,state.xrayNodes,state.health,state.monitors,state.jobs,state.sshKeys,Math.floor(Date.now()/60000)]);
  if(serverSnapshot===snapshot)return;
  updateInventory($('#servers'),visible,serverCard);
  serverSnapshot=snapshot;
+}
+function renderOutboundServer(card,server,controls,tools,badges,blocked){
+ const o=server.outbound;
+ const checked=server.vpn_state==='checked'&&!server.vpn_error;
+ const labels={new:checked?'SSH проверен':'новый',queued:'в очереди',running:'настройка',ready:'готов',failed:'ошибка'};
+ const tone=o.state==='ready'?'positive':o.state==='failed'?'warning':o.state==='new'?'':'progress';
+ badges.append(statusTag('Выходной сервер · '+(labels[o.state]||'нет данных'),tone));
+ const detail=['WireGuard','UDP/'+o.port,'Привязки ('+o.links+')'];
+ if(o.applied_at)detail.push('Последнее применение '+dateLabel(o.applied_at));
+ card.append(node('p','small muted',detail.join(' · ')));
+ if(o.error)card.append(node('p','form-error',egressError(o.error)));
+ const ready=o.state==='ready';
+ const deploy=actionButton(ready?'Применить выход заново':'Развернуть выходной сервер',()=>{
+  const prompt=ready?'Активные подключения могут ненадолго прерваться.':'В панели провайдера должен быть открыт UDP-порт '+o.port+'.';
+  if(confirm(`Применить настройки WireGuard на «${server.name}»? ${prompt}`))return serverAction(server.id,'outbound');
+ },ready?'secondary':'primary');
+ deploy.disabled=blocked||!checked;
+ (ready?tools:controls).append(deploy);
+}
+function outboundLinks(server){
+ const routes=[];
+ for(const entry of state.servers){
+  if(entry.deleted_at)continue;
+  for(const [label,source] of [['AWG',entry],['Xray',xrayNode(entry)]]){
+   if(source?.outbound_id===server.id||source?.applied_outbound_id===server.id)routes.push(label+' · '+entry.name);
+  }
+ }
+ return routes.length?'Для удаления смените выход на этих серверах — '+routes.join(', ')+'.':'Дождитесь удаления привязок на выходном сервере.';
 }
 function serverCard(server){
  const card=node('article','server-card'),head=node('header','inventory-head'),name=node('div','identity');
@@ -343,11 +373,11 @@ function serverCard(server){
   }
   return card;
  }
- const awg=!!server.endpoint,xray=xrayNode(server),empty=!awg&&!xray;
+ const awg=!!server.endpoint,xray=xrayNode(server),outbound=server.outbound,empty=!awg&&!xray&&!outbound;
  const job=state.jobs.find(j=>j.server_id===server.id);
  const busy=state.jobs.some(j=>j.server_id===server.id&&['queued','running'].includes(j.status));
  const labels={queued:'В очереди',running:'Выполняется',succeeded:'Выполнено',failed:'Ошибка'};
- const pending=hardeningPending(server);
+ const pending=hardeningPending(server),deployingExit=['queued','running'].includes(outbound?.state);
  const badges=node('div','server-badges');
  if(awg){
   const status=server.is_default?' · основной':server.vpn_state==='ready'?'':' · установка';
@@ -375,8 +405,9 @@ function serverCard(server){
  const settings=node('details','server-settings'),tools=node('div','card-actions');
  settings.append(node('summary','','Управление сервером'));
  const check=actionButton('Проверить SSH',()=>serverAction(server.id,'check'));
- check.disabled=busy||pending;
- (empty?controls:tools).append(check);
+ check.disabled=busy||pending||deployingExit;
+ (empty||outbound&&outbound.state!=='ready'?controls:tools).append(check);
+ if(outbound)renderOutboundServer(card,server,controls,tools,badges,check.disabled);
  if(awg||empty){
   const deploy=actionButton(empty?'Развернуть AWG':'Применить AWG заново',()=>{
    state.deploying=server.id;
@@ -389,7 +420,7 @@ function serverCard(server){
   deploy.disabled=busy||pending||server.hardening_enabled&&!awg;
   (empty||server.vpn_state!=='ready'?controls:tools).append(deploy);
   if(awg){
-   const route=egressName(server.applied_egress_mode);
+   const route=egressSummary(server);
    card.append(node('p','small muted',`AWG 3.1 · UDP/${server.vpn_port} · ${route}`));
    if(server.vpn_state==='ready'&&!server.is_default){
     const main=actionButton('Сделать основным AWG',()=>{
@@ -405,20 +436,23 @@ function serverCard(server){
  if(controls.childElementCount)card.append(controls);
  const edit=actionButton('Редактировать',()=>openServerForm(server));
  const remove=actionButton('Удалить сервер',()=>deleteServer(server),'quiet');
- edit.disabled=remove.disabled=pending||busy;
+ edit.disabled=pending||busy||deployingExit;
+ remove.disabled=edit.disabled||outbound?.links>0;
  tools.append(edit);
- if(!empty)tools.append(maintenanceButton(server));
+ if(!empty&&(!outbound||outbound.applied_at))tools.append(maintenanceButton(server));
  tools.append(remove);
+ settings.append(tools);
+ if(outbound?.links>0)settings.append(node('p','small muted',outboundLinks(server)));
  const key=state.sshKeys.find(k=>k.id===server.ssh_key_id);
  const auth=server.ssh_auth_method==='password'?'Пароль':server.ssh_auth_method==='saved_key'?`Ключ «${key?.name||'Сохранённый'}»`:'Отдельный SSH-ключ';
  const pin=server.host_key_policy==='tofu'?'запомнен при первом подключении':'указан вручную';
- settings.append(tools,disclosure(`${auth} · отпечаток хоста ${pin}`,node('code','',server.host_key_fingerprint)));
+ settings.append(disclosure(`${auth} · отпечаток хоста ${pin}`,node('code','',server.host_key_fingerprint)));
  if(xray?.applied&&!xray.activity_enabled)settings.append(node('p','small muted','Для отслеживания активности устройств один раз примените Xray заново. Подписки сохранятся.'));
  if(job)settings.append(node('p','small muted',`Последнее задание · ${labels[job.status]} · попытка ${job.attempts} · ${dateLabel(job.created_at)}`));
- renderHardening(settings,server,busy);
+ renderHardening(settings,server,busy||deployingExit);
  if(awg&&server.vpn_state==='ready')settings.append(egressControl(server,busy));
- if(xray?.transport==='xhttp'&&xray.applied>0)settings.append(egressControl(server,busy,xray));
+ if(xray?.applied>0)settings.append(egressControl(server,busy,xray));
  card.append(settings);
- if(!empty)card.append(serverMonitoring(server));
+ if(!empty&&(!outbound||outbound.applied_at))card.append(serverMonitoring(server));
  return card;
 }

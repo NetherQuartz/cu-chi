@@ -18,11 +18,11 @@ func (a *App) xrayRoutes(m *http.ServeMux) {
 			apiError(w, 404, "Сервер не найден")
 			return
 		}
-		mode, ok := readEgress(w, r)
+		mode, exit, ok := a.readEgress(w, r, id, "xray")
 		if !ok {
 			return
 		}
-		if !a.vpnError(w, a.db.QueueXrayEgress(r.Context(), s.User, id, mode)) {
+		if !a.vpnError(w, a.db.QueueXrayEgressVia(r.Context(), s.User, id, mode, exit)) {
 			jsonResponse(w, 202, map[string]string{"status": "queued"})
 		}
 	}))

@@ -104,12 +104,14 @@ func (s *Store) TestPush(ctx context.Context, u User, hash string) error {
 // describe a replacement deployment, hidden node or maintenance window.
 const currentXrayWarpPush = ` FROM xray_warp_health h
  JOIN xray_nodes x ON x.server_id=h.server_id JOIN servers s ON s.id=x.server_id
- WHERE h.server_id=n.server_id AND h.revision=x.applied AND ` + xrayWarpActive + `
+ WHERE h.server_id=n.server_id AND h.revision=x.applied AND ` + xrayVerifiedActive + `
+ AND h.outbound_id IS NOT DISTINCT FROM x.applied_outbound_id
+ AND (n.operation IN ('outbound_xray','outbound_xray_check'))=(x.applied_outbound_id IS NOT NULL)
  AND h.attempted_at>now()-interval '15 minutes'
  AND (s.maintenance_until IS NULL OR s.maintenance_until<now())`
 
 // WARP details are valid only on an active node still routing AWG through WARP.
-const currentAWGWarpPush = `(n.operation NOT IN ('warp_awg','warp_awg_failed') OR (h.warp_checked AND s.applied_egress_mode='warp'
+const currentAWGWarpPush = `(n.operation<>'outbound_awg' OR (s.applied_outbound_id=h.outbound_id AND s.applied_egress_mode='outbound' AND s.deleted_at IS NULL AND ` + monitorActive + ` AND (s.maintenance_until IS NULL OR s.maintenance_until<now()))) AND (n.operation NOT IN ('warp_awg','warp_awg_failed') OR (h.warp_checked AND s.applied_egress_mode='warp'
  AND s.deleted_at IS NULL AND ` + monitorActive + `
  AND (s.maintenance_until IS NULL OR s.maintenance_until<now())))`
 
@@ -125,6 +127,8 @@ const pushEligible = `b.user_id=n.user_id AND (u.role='admin' OR ` + userNotice 
        AND w.started_at>now()-interval '15 minutes' AND ` + canReconnect + `)
  WHEN 'warp_offline' THEN u.role='admin' AND EXISTS(SELECT 1 ` + currentXrayWarpPush + `
    AND h.incident_id=n.incident_id AND h.failures>=3 AND CASE n.operation
+    WHEN 'outbound_xray' THEN h.incident_kind='data' AND COALESCE(p.outages,true)
+    WHEN 'outbound_xray_check' THEN h.incident_kind='management' AND COALESCE(p.operations,true)
     WHEN 'warp_xhttp_check' THEN h.incident_kind='management' AND COALESCE(p.operations,true)
      AND h.result IN ('configuration','management','host_key_mismatch')
     WHEN 'warp_xhttp_off' THEN h.incident_kind='data' AND COALESCE(p.outages,true) AND h.result='off'
@@ -157,7 +161,7 @@ const pushEligible = `b.user_id=n.user_id AND (u.role='admin' OR ` + userNotice 
    AND EXISTS(SELECT 1 FROM notifications prior JOIN push_outbox delivered ON delivered.notification_id=prior.id
     WHERE prior.user_id=u.id AND prior.server_id=n.server_id AND prior.incident_id=n.incident_id
     AND prior.kind IN ('outage','management') AND delivered.status='accepted'
-    AND (n.operation NOT IN ('warp_awg','warp_awg_failed') OR delivered.subscription_id=b.id))
+    AND (n.operation NOT IN ('warp_awg','warp_awg_failed','outbound_awg') OR delivered.subscription_id=b.id))
  WHEN 'xray_available' THEN COALESCE(p.reminders,true) AND EXISTS(SELECT 1 FROM xray_nodes x WHERE x.server_id=n.server_id AND x.published AND x.applied>0 AND x.error='')
  WHEN 'awg_profile_update' THEN COALESCE(p.reminders,true) AND EXISTS(SELECT 1 FROM profiles pr JOIN devices d ON d.id=pr.device_id JOIN servers sr ON sr.id=pr.server_id
  WHERE pr.server_id=n.server_id AND d.user_id=u.id AND pr.desired AND sr.deleted_at IS NULL AND pr.signature_revision<sr.signature_revision)
@@ -166,7 +170,7 @@ const pushEligible = `b.user_id=n.user_id AND (u.role='admin' OR ` + userNotice 
    SELECT 1 FROM health_state h JOIN servers s ON s.id=h.server_id
    WHERE h.server_id=n.server_id AND h.incident_id=n.incident_id AND h.attempted_at>now()-interval '15 minutes'
    AND (s.maintenance_until IS NULL OR s.maintenance_until<now()) AND ` + currentAWGWarpPush + `
-   AND (n.operation NOT IN ('warp_awg','warp_awg_failed') OR (h.result='data' AND h.failures>=3))))`
+   AND (n.operation NOT IN ('warp_awg','warp_awg_failed','outbound_awg') OR (h.result='data' AND h.failures>=3))))`
 
 func (s *Store) QueuePush(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `INSERT INTO push_outbox(notification_id,subscription_id) SELECT n.id,b.id FROM notifications n JOIN users u ON u.id=n.user_id JOIN push_subscriptions b ON b.user_id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE b.created_at<=n.created_at AND `+pushEligible+` ON CONFLICT DO NOTHING`)
@@ -198,7 +202,7 @@ func (s *Store) ClaimPush(ctx context.Context) (PushJob, error) {
  CASE WHEN u.role='admin' AND n.kind='job_failed' THEN n.actor_names ELSE '' END,
  CASE WHEN n.kind='xray_available' OR (u.role='admin' AND
    (n.kind IN ('job_failed','management','host_offline','host_recovered','warp_offline','warp_recovered','warp_reconnect_failed')
-    OR (n.kind IN ('outage','recovery') AND n.operation IN ('warp_awg','warp_awg_failed'))))
+    OR (n.kind IN ('outage','recovery') AND n.operation IN ('warp_awg','warp_awg_failed','outbound_awg'))))
   THEN COALESCE((SELECT display_name FROM servers WHERE id=n.server_id),(SELECT name FROM gateways WHERE id=n.gateway_id),'')
   ELSE '' END,
  CASE WHEN u.role<>'admin' THEN '' WHEN n.kind='job_failed' AND n.gateway_id IS NOT NULL THEN 'gateway' ELSE n.operation END

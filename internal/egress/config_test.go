@@ -52,3 +52,46 @@ func TestParseRestrictedProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedExitIsDistinctFromWARP(t *testing.T) {
+	local, remote := awg.NewKeys(), awg.NewKeys()
+	const ip = "203.0.113.15"
+	cfg, err := NewOutbound(local.Private, remote.Public, ip, "172.30.0.2")
+	if err != nil || cfg.Address != "172.30.0.2/32" || cfg.OutboundIP != ip {
+		t.Fatal("managed exit configuration rejected")
+	}
+	priv, pub, peer, err := cfg.WireGuardPeer()
+	if err != nil || priv != local.Private || pub != remote.Public || peer != ip+":51820" {
+		t.Fatal("managed peer was not preserved")
+	}
+	if _, err := Parse(strings.Replace(cfg.WireGuard, "[Interface]", "[Interface]\nAddress = "+cfg.Address, 1)); err == nil {
+		t.Fatal("WARP parser accepted an arbitrary managed exit")
+	}
+	for _, bad := range []string{"", "localhost", "10.1.1.1", "127.0.0.1", "100.64.0.20", "0.0.0.0", "169.254.169.254", "::ffff:192.0.2.1", "192.0.2.1:51820", "203.0.113.1\nPostUp = x"} {
+		if _, err := NewOutbound(local.Private, remote.Public, bad, cfg.Address); err == nil {
+			t.Error("unsafe endpoint accepted", bad)
+		}
+	}
+	for _, bad := range []string{"172.31.0.2", "172.30.0.3/24", "172.30.0.1", "172.30.0.0", "172.30.255.255", "172.30.0.2/32\nDNS = evil"} {
+		if _, err := NewOutbound(local.Private, remote.Public, ip, bad); err == nil {
+			t.Error("unexpected address accepted", bad)
+		}
+	}
+	for _, bad := range []string{"", local.Private + "\nPostUp = x", local.Private + "\n", strings.Repeat("A", 43) + "="} {
+		if _, err := NewOutbound(bad, remote.Public, ip, cfg.Address); err == nil {
+			t.Error("unexpected key accepted")
+		}
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.OutboundIP = "" },
+		func(c *Config) { c.OutboundIP = "203.0.113.16" },
+		func(c *Config) { c.WireGuard = strings.Replace(c.WireGuard, ":51820", ":53", 1) },
+		func(c *Config) { c.WireGuard += "PostUp = x\n" },
+	} {
+		mutated := cfg
+		change(&mutated)
+		if _, _, _, err := mutated.WireGuardPeer(); err == nil {
+			t.Error("altered managed profile accepted")
+		}
+	}
+}

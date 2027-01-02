@@ -41,6 +41,10 @@ type Device struct {
 	CreatedAt      time.Time      `json:"created_at"`
 }
 type Server struct {
+	Outbound          *OutboundNode   `json:"outbound,omitempty"`
+	OutboundID        string          `json:"outbound_id,omitempty"`
+	AppliedOutboundID string          `json:"applied_outbound_id,omitempty"`
+	OutboundHealth    *OutboundHealth `json:"outbound_health,omitempty"`
 	Hardening
 	Signature         string     `json:"awg_signature,omitempty"`
 	SignatureRevision int64      `json:"signature_revision"`
@@ -220,7 +224,18 @@ func (s *Store) CreateDevice(ctx context.Context, u User, name, platform string)
 	return d, tx.Commit(ctx)
 }
 func (s *Store) Servers(ctx context.Context) ([]Server, error) {
-	rows, err := s.Pool.Query(ctx, "SELECT s.id::text,s.display_name,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,s.created_at,s.endpoint,s.vpn_port,s.vpn_state,s.vpn_error,s.host_key_policy,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),COALESCE(v.default_server_id=s.id,false),s.country_code,s.city,s.egress_mode,s.applied_egress_mode,COALESCE(("+migrationCleanupSQL+"),false),s.edit_revision,s.deleted_at,s.awg_signature,s.signature_revision,COALESCE(h.enabled,false),COALESCE(h.source,''),COALESCE(h.original_port,0),COALESCE(h.state,''),COALESCE(h.error,'') FROM servers s LEFT JOIN server_hardening h ON h.server_id=s.id CROSS JOIN vpn_preferences v ORDER BY s.deleted_at NULLS FIRST,s.created_at DESC")
+	rows, err := s.Pool.Query(ctx, `SELECT s.id::text,s.display_name,s.hostname,s.ssh_port,s.ssh_user,s.host_key_fingerprint,s.created_at,
+ s.endpoint,s.vpn_port,s.vpn_state,s.vpn_error,s.host_key_policy,s.ssh_auth_method,COALESCE(s.ssh_key_id::text,''),
+ COALESCE(v.default_server_id=s.id,false),s.country_code,s.city,s.egress_mode,s.applied_egress_mode,
+ COALESCE((`+migrationCleanupSQL+`),false),s.edit_revision,s.deleted_at,s.awg_signature,s.signature_revision,
+ COALESCE(h.enabled,false),COALESCE(h.source,''),COALESCE(h.original_port,0),COALESCE(h.state,''),COALESCE(h.error,''),
+ COALESCE(s.outbound_id::text,''),COALESCE(s.applied_outbound_id::text,''),
+ CASE WHEN o.server_id IS NOT NULL THEN jsonb_build_object('state',o.state,'port',51820,'error',o.error,
+ 'applied_at',o.applied_at,'links',(SELECT count(*) FROM outbound_links WHERE exit_id=s.id)) END,
+ CASE WHEN ah.outbound_id=s.applied_outbound_id THEN jsonb_build_object('result',ah.result,'checked_at',ah.attempted_at) END
+ FROM servers s LEFT JOIN outbound_nodes o ON o.server_id=s.id LEFT JOIN health_state ah ON ah.server_id=s.id
+ LEFT JOIN server_hardening h ON h.server_id=s.id CROSS JOIN vpn_preferences v
+ ORDER BY s.deleted_at NULLS FIRST,s.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +243,7 @@ func (s *Store) Servers(ctx context.Context) ([]Server, error) {
 	out := []Server{}
 	for rows.Next() {
 		var v Server
-		if err := rows.Scan(&v.ID, &v.Name, &v.Hostname, &v.SSHPort, &v.SSHUser, &v.Fingerprint, &v.CreatedAt, &v.Endpoint, &v.VPNPort, &v.VPNState, &v.VPNError, &v.HostKeyPolicy, &v.AuthMethod, &v.SSHKeyID, &v.Default, &v.CountryCode, &v.City, &v.EgressMode, &v.AppliedEgressMode, &v.MigrationCleanup, &v.EditRevision, &v.DeletedAt, &v.Signature, &v.SignatureRevision, &v.HardeningEnabled, &v.HardeningSource, &v.HardeningOriginalPort, &v.HardeningState, &v.HardeningError); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Hostname, &v.SSHPort, &v.SSHUser, &v.Fingerprint, &v.CreatedAt, &v.Endpoint, &v.VPNPort, &v.VPNState, &v.VPNError, &v.HostKeyPolicy, &v.AuthMethod, &v.SSHKeyID, &v.Default, &v.CountryCode, &v.City, &v.EgressMode, &v.AppliedEgressMode, &v.MigrationCleanup, &v.EditRevision, &v.DeletedAt, &v.Signature, &v.SignatureRevision, &v.HardeningEnabled, &v.HardeningSource, &v.HardeningOriginalPort, &v.HardeningState, &v.HardeningError, &v.OutboundID, &v.AppliedOutboundID, &v.Outbound, &v.OutboundHealth); err != nil {
 			return nil, err
 		}
 		v.SignatureMode = signatureMode(v.Signature)
@@ -251,11 +266,23 @@ func (s *Store) CreateServer(ctx context.Context, u User, v Server, encryptedKey
 	if err = checkGuardAddress(ctx, tx, v); err != nil {
 		return v, err
 	}
+	if v.Outbound != nil && u.Role != "admin" {
+		return v, ErrConflict
+	}
+	if err = checkOutboundHost(ctx, tx, v.ID, v.Hostname, v.Fingerprint, v.Outbound != nil); err != nil {
+		return v, err
+	}
 	v.Signature = awg.DefaultSignature()
 	v.SignatureMode = signatureMode(v.Signature)
 	err = tx.QueryRow(ctx, `INSERT INTO servers(id,name,hostname,ssh_port,ssh_user,host_key_fingerprint,encrypted_private_key,created_by,ssh_auth_method,ssh_key_id,host_key_policy,country_code,city,awg_signature) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14) RETURNING created_at,edit_revision,signature_revision`, v.ID, v.Name, v.Hostname, v.SSHPort, v.SSHUser, v.Fingerprint, encryptedKey, u.ID, v.AuthMethod, v.SSHKeyID, v.HostKeyPolicy, v.CountryCode, v.City, v.Signature).Scan(&v.CreatedAt, &v.EditRevision, &v.SignatureRevision)
 	if err != nil {
 		return v, err
+	}
+	if v.Outbound != nil {
+		if _, err = tx.Exec(ctx, "INSERT INTO outbound_nodes(server_id) VALUES($1)", v.ID); err != nil {
+			return v, err
+		}
+		v.Outbound = &OutboundNode{State: "new", Port: 51820}
 	}
 	if err = audit(ctx, tx, u.ID, "server.registered", v.ID); err != nil {
 		return v, err

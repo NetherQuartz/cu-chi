@@ -107,3 +107,7 @@ The XHTTP worker now checks an active Docker daemon before retrying an existing 
 Device cards include separate AWG and Xray activity. The inventory preserves the visible card across polling updates. Server forms promote the five most recently used countries and server cards show the local creation date and time. The traffic chart explains incomplete measurements.
 
 The portal now separates AWG and Xray per VPS in the interface and per device in the same card. Server and device search, compact server lists, interactive local-time axes, administrator VPS incidents, immediate local removal and cross-server reissue with a stuck profile are implemented. The owner confirmed the published XHTTP subscription works. The live gateway switch to XHTTP and delivery of a real host alert passed on release `b8d00ac`. Remaining acceptance includes a household return to AWG when requested and a new backup restore drill. Keep tests that interrupt traffic off shared hosts.
+
+## Dedicated exit servers
+
+[Managed WireGuard exits](outbound.md) are implemented for both AWG and Xray, with optional VPS protection, route verification, admin-only incidents and manual replacement. Next verify one dedicated exit from the NAS, its restricted SSH path and the public IPv4 through a single entry before switching another. End-user client checks, shared-exit capacity and long-term stability require field observation. No automatic fallback is enabled.

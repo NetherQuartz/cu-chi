@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 id=$1 revision=$2 image=$3 web_image=$4 domain=$5
 egress=${6:-direct}
-[[ $egress == direct || $egress == warp ]] || exit 1
+[[ $egress == direct || $egress == warp || $egress =~ ^outbound:[0-9.]+$ ]] || exit 1
 base="/opt/cu-chi/$id/xhttp"
 backend=cuchi-xray
 site=cuchi-site
@@ -141,18 +141,7 @@ docker run -d "${safe[@]}" "${backend_limits[@]}" --network "$network" --name "$
 docker run -d "${safe[@]}" --name "$probe" --network "container:$site" \
     -v "$stage/client.json:/config.json:ro" "$image" run -c /config.json >/dev/null || fail xhttp_proxy_failed
 pid=$(docker inspect -f '{{.State.Pid}}' "$site")
-# A regular domain checks proxied DNS and TLS. For WARP also verify the
-# actual public egress through the same XHTTP client before committing.
-check_egress() {
-    local trace
-    local -a proxy=(nsenter -n -t "$pid" curl -q --noproxy '' --socks5-hostname 127.0.0.1:1080 --fail --silent --max-time 10)
-    if [[ $egress == warp ]]; then
-        trace=$("${proxy[@]}" --max-time 5 --max-filesize 4096 https://1.1.1.1/cdn-cgi/trace) ||
-            trace=$("${proxy[@]}" --max-time 5 --max-filesize 4096 https://1.0.0.1/cdn-cgi/trace) || return 1
-        grep -Eq '^warp=(on|plus)$' <<<"$trace" || return 1
-    fi
-    "${proxy[@]}" https://example.org/ >/dev/null
-}
+# XRAY_EGRESS
 verified=false
 for _ in {1..5}; do
     if check_egress; then
@@ -163,6 +152,7 @@ for _ in {1..5}; do
 done
 if ! $verified; then
     if [[ $egress == warp ]]; then fail warp_egress_failed; fi
+    if [[ $egress == outbound:* ]]; then fail outbound_egress_failed; fi
     fail xhttp_proxy_failed
 fi
 printf '%s %s\n' "$release" "$revision" > "$base/current.new"

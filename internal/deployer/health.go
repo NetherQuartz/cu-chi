@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/NetherQuartz/cu-chi/internal/awg"
+	"github.com/NetherQuartz/cu-chi/internal/egress"
 )
 
 //go:embed health.sh
@@ -31,7 +32,9 @@ func (ssh SSH) Probe(ctx context.Context, c Credentials, id string, generation i
 }
 
 func (SSH) ProbeAWGDetails(ctx context.Context, c Credentials, id string, generation int64, settings awg.Settings, expected string) WarpCheck {
-	if !idRE.MatchString(id) || generation < 1 || (expected != "warp" && expected != "direct") {
+	ip, managed := strings.CutPrefix(expected, "outbound:")
+	if !idRE.MatchString(id) || generation < 1 || (expected != "warp" && expected != "direct" &&
+		(!managed || !egress.ValidOutboundIP(ip) || ip == c.Host)) {
 		return WarpCheck{Result: "configuration"}
 	}
 	client, err := dial(ctx, c)

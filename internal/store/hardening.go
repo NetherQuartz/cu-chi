@@ -61,6 +61,13 @@ func checkGuardChange(ctx context.Context, tx pgx.Tx, id string, sshPort int) er
 // A protocol may be reconciled, but first-time installation would introduce a
 // new public port absent from the approved rules.
 func checkGuardProtocol(ctx context.Context, tx pgx.Tx, id string, xray bool) error {
+	var dedicated bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM outbound_nodes WHERE server_id=$1)", id).Scan(&dedicated); err != nil {
+		return err
+	}
+	if dedicated {
+		return ErrOutboundDedicated
+	}
 	var blocked bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM server_hardening h JOIN servers s ON h.server_id=s.id
  WHERE s.id=$1 AND (h.enabled OR h.state IN ('queued','running')) AND
@@ -87,8 +94,9 @@ func (s *Store) QueueHardening(ctx context.Context, u User, id string, revision 
 	var host string
 	err = tx.QueryRow(ctx, `SELECT s.edit_revision,s.hostname,s.ssh_port,
  CASE WHEN h.enabled THEN h.original_port ELSE s.ssh_port END,COALESCE(h.enabled,false),
- COALESCE(h.state IN ('queued','running'),false),
- CASE WHEN s.endpoint<>'' THEN s.vpn_port ELSE 0 END, EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=s.id)
+ COALESCE(h.state IN ('queued','running'),false) OR EXISTS(SELECT 1 FROM outbound_nodes o WHERE o.server_id=s.id AND o.state IN ('queued','running')),
+ CASE WHEN s.endpoint<>'' THEN s.vpn_port
+ WHEN EXISTS(SELECT 1 FROM outbound_nodes o WHERE o.server_id=s.id AND o.applied>0) THEN 51820 ELSE 0 END, EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=s.id)
  FROM servers s LEFT JOIN server_hardening h ON h.server_id=s.id WHERE s.id=$1 AND s.deleted_at IS NULL FOR UPDATE OF s`, id).Scan(&rev, &host, &current, &original, &active, &busy, &actualAWG, &hasXray)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -148,7 +156,8 @@ func (s *Store) NextHardening(ctx context.Context) (HardeningJob, error) {
  WHERE s.id=h.server_id AND s.deleted_at IS NULL AND h.server_id=(
  SELECT server_id FROM server_hardening WHERE state IN ('queued','running') ORDER BY requested_at LIMIT 1)
  RETURNING s.id,h.operation,h.enabled,h.source,h.desired_enabled,h.desired_port,h.restrict_ssh,h.original_port,
- CASE WHEN s.endpoint<>'' THEN s.vpn_port ELSE 0 END, EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=s.id)`).
+ CASE WHEN s.endpoint<>'' THEN s.vpn_port
+ WHEN EXISTS(SELECT 1 FROM outbound_nodes o WHERE o.server_id=s.id AND o.applied>0) THEN 51820 ELSE 0 END, EXISTS(SELECT 1 FROM xray_nodes WHERE server_id=s.id)`).
 		Scan(&j.ID, &j.Operation, &j.WasEnabled, &j.PreviousSource, &j.Enabled, &j.Port, &j.RestrictSSH, &j.OriginalPort, &j.AWGPort, &j.Xray)
 	return j, err
 }

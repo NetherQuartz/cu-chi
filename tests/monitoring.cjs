@@ -64,6 +64,7 @@ async function run(browser,width,role,colorScheme){
  let preferences={outages:true,recovery:true,reminders:true,operations:true,obsolete:true};
  let userNotices=[...legacyNotices,...familyNotices],testCount=0;
  let latestCheck={reachability:success};
+ let exitCheck={};
  let stamp=at(1);
  const memory={
   total_kib:2097152,available_kib:1572864,swap_total_kib:0,swap_free_kib:0,
@@ -113,7 +114,7 @@ async function run(browser,width,role,colorScheme){
   const data={
    '/api/public':{dev_auth:false},'/api/me':{user:{id:'me',username:'Alice',role},csrf_token:'token'},
    '/api/admin/servers':servers,'/api/admin/xray':[xray],
-   '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp,...(server.id==='x'?latestCheck:{})})),
+   '/api/admin/monitoring':servers.map(server=>({server_id:server.id,latest:points.at(-1),succeeded_at:stamp,attempted_at:stamp,...(server.id==='x'?latestCheck:server.outbound?exitCheck:{})})),
    '/api/health':[awgHealth,xrayHealth],
    '/api/admin/servers/x/history':xHistory,'/api/admin/servers/a/history':history,
    '/api/notifications':role==='admin'?notices:userNotices,'/api/push':{preferences},
@@ -460,6 +461,24 @@ async function run(browser,width,role,colorScheme){
   await reload();
   assert.equal(await xrayStatus.count(),0);
   assert.equal(await sel('.warp-tools').count(),0);
+  servers.push({...base,id:'out',name:'Выходной',hostname:'192.0.2.3',vpn_state:'checked',outbound:{state:'ready',port:51820,links:0,applied_at:at(2)}});
+  const listener=sel('#servers [data-key="out"] .host-status');
+  stamp=at(1);
+  await reload();
+  assert.match(await listener.innerText(),/Ожидаем проверку WireGuard/);
+  exitCheck={error:'outbound_unverified',latest:{...points.at(-1),outbound_listener:false}};
+  await reload();
+  assert.match(await listener.innerText(),/Не удалось подтвердить работу WireGuard/);
+  assert.doesNotMatch(await listener.innerText(),/WireGuard слушает/);
+  exitCheck={latest:{...points.at(-1),outbound_listener:true}};
+  await reload();
+  assert.match(await listener.innerText(),/WireGuard слушает UDP\/51820/);
+  assert.doesNotMatch(await listener.innerText(),/AWG|Xray/);
+  assert.equal(await sel('.host-status').filter({hasText:'WireGuard слушает'}).count(),1);
+  servers.at(-1).outbound.applied_at=at(0);
+  await reload();
+  assert.doesNotMatch(await listener.innerText(),/WireGuard слушает/);
+  servers.pop();
   await sel('[data-view="notifications"]').click();
   const cards=sel('#notifications .notice-card');
   await cards.first().waitFor();

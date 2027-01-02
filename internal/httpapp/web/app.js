@@ -111,10 +111,28 @@ bindForm('signature',async form=>{
  $('#signature-dialog').close();
  notify('Настройки AWG сохранены');
 });
-function openServerForm(server=null){
+function updateServerKind(){
+ const fields=$('#server-form').elements;
+ const outbound=$('#server-kind').value==='outbound';
+ const linked=editingServer?.outbound?.links>0;
+ $('#server-hostname-label').textContent=outbound?'Публичный IPv4':'IP или домен для SSH';
+ fields.hostname.placeholder=outbound?'192.0.2.1':'vpn.example.com';
+ fields.hostname.readOnly=linked;
+ fields.name.placeholder=outbound?'Выходной VPS':'Основной VPS';
+ const hint=$('#server-outbound-help');
+ hint.hidden=!outbound;
+ hint.textContent=linked?'Чтобы сменить IP, переключите выход на подключённых VPN-серверах и дождитесь отвязки.':
+  editingServer?'После смены IPv4 заново примените настройки выходного сервера.':
+  'Через этот VPS другие серверы будут выходить в интернет. Для WireGuard нужен открытый UDP-порт 51820.';
+}
+$('#server-kind').addEventListener('change',updateServerKind);
+function openServerForm(server=null,kind=serverFilter==='outbound'?'outbound':'vpn'){
  editingServer=server;
  const form=$('#server-form'), fields=form.elements;
  form.reset();
+ $('#server-kind-field').hidden=!!server;
+ $('#server-kind').value=server?(server.outbound?'outbound':'vpn'):kind;
+ updateServerKind();
  fillServerCountries(fields.country_code,server?.country_code);
  $('#server-dialog h2').textContent=server?'Редактировать сервер':'Новый сервер';
  $('#server-pin-policy').hidden=!!server;
@@ -123,7 +141,7 @@ function openServerForm(server=null){
  fields.endpoint.disabled=!server?.endpoint;
  fields.endpoint.required=!!server?.endpoint;
  const site=server&&state.xrayNodes?.find(n=>n.id===server.id&&n.transport==='xhttp');
- $('#server-edit-help').hidden=!server||!!site;
+ $('#server-edit-help').hidden=!server||!!site||!!server.outbound;
  $('#server-site-help').hidden=!site;
  if(site)$('#server-site-help').textContent=`Для XHTTP укажите IPv4 сервера. При смене адреса обновите A-запись домена ${site.domain}. Сам домен останется прежним.`;
  fields.ssh_port.readOnly=!!server&&(server.hardening_enabled||hardeningPending(server));
@@ -136,6 +154,7 @@ function openServerForm(server=null){
  updateSSHMethod();
  updateHostPolicy();
  openDialog('server');
+ $('#server-dialog').scrollTop=0;
 }
 async function deleteServer(server){
  const warning=server.is_default?' Для выпуска новых профилей AWG потребуется выбрать другой основной сервер.':'';
@@ -150,11 +169,17 @@ async function deleteServer(server){
 bindForm('server', async form => {
  const data=Object.fromEntries(new FormData(form));
  data.ssh_port=Number(data.ssh_port);
+ if($('#server-kind').value==='outbound'){
+  data.hostname=data.hostname.trim();
+  const octets=data.hostname.split('.');
+  if(octets.length!==4||octets.some(x=>!/^(0|[1-9]\d{0,2})$/.test(x)||Number(x)>255))throw new Error('Для выходного сервера укажите публичный IPv4.');
+  if(!editingServer)data.outbound=true;
+ }
  if(editingServer)data.edit_revision=editingServer.edit_revision;
  const path=editingServer?`/api/admin/servers/${editingServer.id}`:'/api/admin/servers';
  await api(path,{method:editingServer?'PUT':'POST',body:JSON.stringify(data)});
  $('#server-dialog').close();
- if(!editingServer){serverFilter='live';$('#server-search').value='';}
+ if(!editingServer){serverFilter=data.outbound?'outbound':'live';$('#server-search').value='';}
  await loadServers();
  notify('Сервер сохранён');
 });

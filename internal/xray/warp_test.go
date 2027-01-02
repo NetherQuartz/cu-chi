@@ -119,3 +119,52 @@ func TestXHTTPWarpConfig(t *testing.T) {
 		t.Fatal("invalid site accepted")
 	}
 }
+
+func TestManagedExitRetainsTransportAndIdentity(t *testing.T) {
+	k := Generate()
+	local, remote := awg.NewKeys(), awg.NewKeys()
+	profile, err := egress.NewOutbound(local.Private, remote.Public, "192.0.2.2", "172.30.0.9/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := []string{ClientID([]byte(k.Private), "device")}
+	const site = "site.example"
+	probe := ClientID([]byte(k.Private), "probe")
+	for _, transport := range []string{"xhttp", "reality"} {
+		t.Run(transport, func(t *testing.T) {
+			var direct, original, server, client []byte
+			var err error
+			if transport == "xhttp" {
+				direct, original, err = XHTTPConfigs(site, k.Short, probe, users)
+				if err != nil {
+					t.Fatal(err)
+				}
+				server, client, err = XHTTPWarpConfigs(site, k.Short, probe, users, profile)
+			} else {
+				direct, original, err = Configs(k, site, probe, users)
+				if err != nil {
+					t.Fatal(err)
+				}
+				server, client, err = RealityOutboundConfigs(k, site, probe, users, profile)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after map[string]json.RawMessage
+			if json.Unmarshal(direct, &before) != nil || json.Unmarshal(server, &after) != nil ||
+				!bytes.Equal(before["inbounds"], after["inbounds"]) || !bytes.Equal(client, original) {
+				t.Fatal("changing the exit altered inbound or client")
+			}
+			for _, text := range []string{"freedom", "warp", "localhost"} {
+				if bytes.Contains(server, []byte(`"`+text+`"`)) {
+					t.Fatal("unwanted route", text)
+				}
+			}
+			for _, text := range []string{`"endpoint":"192.0.2.2:51820"`, `"tag":"outbound-dns"`, `"protocol":"blackhole"`, `"targetStrategy":"ForceIPv4"`, `"address":["172.30.0.9/32"]`, `"outboundTag":"outbound"`, `"ip":["geoip:private","::/0"]`, `"protocol":"wireguard"`} {
+				if !bytes.Contains(server, []byte(text)) {
+					t.Error("missing managed configuration", text)
+				}
+			}
+		})
+	}
+}

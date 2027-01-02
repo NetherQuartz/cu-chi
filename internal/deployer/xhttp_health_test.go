@@ -179,9 +179,10 @@ https://:9443 {
 	lines, _ := json.Marshal(strings.Split(strings.TrimSpace(string(ca)), "\n"))
 	template := bytes.Replace(blank, []byte(`"tlsSettings":{`), []byte(`"tlsSettings":{"certificates":[{"usage":"verify","certificate":`+string(lines)+`}],`), 1)
 	script := strings.ReplaceAll(xhttpHealth, "cuchi-", prefix)
+	script = strings.Replace(script, "egress=${7:-warp}", "egress=warp", 1)
 	script = strings.Replace(script, `base="/opt/cu-chi/$id/xhttp"`, `base=$7`, 1)
 	script = strings.Replace(script, "/run/lock/"+prefix+"xray.lock", `"$base/lock"`, 1)
-	script = strings.Replace(script, "curl -q", `curl -q --cacert "$base/root.pem"`, 1)
+	script = strings.Replace(script, "curl -q", `curl -q --cacert "$base/root.pem"`, 2)
 	if runtime.GOOS == "darwin" {
 		// Docker Desktop hides Linux namespaces inside a VM. Join the test
 		// client's namespaces in a disposable local tool container.

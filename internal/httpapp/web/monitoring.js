@@ -63,6 +63,7 @@ const hostIssues={
  credentials_unavailable:'Данные для входа недоступны',
  xray_stopped:'Не запущен контейнер Xray',
  site_stopped:'Не запущен контейнер сайта',
+ outbound_unverified:'Не удалось подтвердить работу WireGuard на выходном сервере',
  net_dns:'Не удалось подтвердить адрес VPS через DNS',
  net_site:'Сайт VPS не прошёл проверку HTTPS',
  net_ssh_only:'Не удалось получить данные по SSH',
@@ -408,6 +409,26 @@ function warpStatus(protocol,check){
  line.append(label+' · ',when);
  return line;
 }
+function outboundStatus(service,check){
+ const line=node('span','outbound-status',service+' · ');
+ if(!check?.checked_at){
+  line.append('Ожидаем проверку выхода');
+  return line;
+ }
+ const when=node('time','',dateLabel(check.checked_at));
+ when.dateTime=check.checked_at;
+ const stale=Date.now()-Date.parse(check.checked_at)>15*60*1000;
+ const labels={
+  ok:'Выход через свой сервер подтверждён',
+  data:'Выход через свой сервер не подтверждён',
+  configuration:'Ошибка настройки выхода',
+  management:'Не удалось проверить выход по SSH',
+  host_key_mismatch:'Ключ SSH не совпадает'
+ };
+ if(stale||check.result!=='ok')line.classList.add('host-warning');
+ line.append(stale?'Нет свежей проверки выхода':labels[check.result]||'Нет результата проверки',' · ',when);
+ return line;
+}
 function serverMonitoring(server){
  const root=node('section','monitoring');
  const m=state.monitors.find(x=>x.server_id===server.id),v=m?.latest;
@@ -420,8 +441,10 @@ function serverMonitoring(server){
   else{
    const awgWarp=adminView()&&server.endpoint&&server.applied_egress_mode==='warp';
    if(awgWarp)status.append(warpStatus('awg',health?.warp));
+   else if(adminView()&&server.endpoint&&server.applied_egress_mode==='outbound')status.append(outboundStatus('AmneziaWG',server.outbound_health));
    else if(server.endpoint)status.append(node('span','',healthLabel(server.id)));
    if(adminView()&&xray?.transport==='xhttp'&&xray.applied_egress_mode==='warp')status.append(warpStatus('xhttp',health?.warp));
+   if(adminView()&&xray?.applied_egress_mode==='outbound')status.append(outboundStatus('Xray',xray.outbound_health));
   }
  }
  if(!m?.attempted_at&&!v){
@@ -442,6 +465,10 @@ function serverMonitoring(server){
    const labels=['SSH отвечает'];
    if(m.incident&&!m.error)labels.push('ждём повторной проверки');
    if(server.endpoint)labels.push(v.tunnel?'интерфейс AWG поднят':'нет интерфейса AWG');
+   if(server.outbound?.applied_at&&!m.error){
+    const confirmed=v.outbound_listener===true&&Date.parse(m.succeeded_at)>=Date.parse(server.outbound.applied_at);
+    labels.push(confirmed?'WireGuard слушает UDP/'+server.outbound.port:'Ожидаем проверку WireGuard');
+   }
    if(xray&&v.xray)labels.push(xray.transport==='xhttp'&&v.site?'контейнеры Xray и сайта запущены':'контейнер Xray запущен');
    if(xray&&v.xray_rss)labels.push('RAM · Xray '+bytes(v.xray_rss)+(xray.transport==='xhttp'&&v.caddy_rss?' · Caddy '+bytes(v.caddy_rss):''));
    if(!probe)labels.push(dateLabel(m.succeeded_at));

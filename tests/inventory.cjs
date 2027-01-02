@@ -18,6 +18,12 @@ async function run(browser,width,role,colorScheme){
  const page=await context.newPage(),errors=[],mutations=[];
  let inventory=servers;
  let xrayAdmin={...xray,egress_mode:'direct',applied_egress_mode:'direct'};
+ const notices=[
+  {id:'warning',kind:'job_failed',severity:'warning',operation:'host_key_mismatch',actor_names:'Alice',server_id:'a',server_name:'Север',created_at:now},
+  ...[['warp_offline','outbound_xray'],['warp_offline','outbound_xray_check'],['warp_recovered','outbound_xray_check'],
+      ['outage','outbound_awg'],['recovery','outbound_awg'],['job_failed','outbound']].map(([kind,operation],i)=>
+   ({id:'route'+i,kind,operation,server_id:'x',server_name:'Запад',created_at:now,severity:'warning'}))
+ ];
  page.setDefaultTimeout(3800);
  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message,e.stack);});
  const devices=[
@@ -51,7 +57,7 @@ async function run(browser,width,role,colorScheme){
    '/api/services':[servers[0]],'/api/health':[{server_id:'a',checked_at:now,result:'ok'}],
    '/api/xray':{devices:[{device_id:'d',revision:4,desired:true}],servers:[xray],archived_servers:{}},
    '/api/devices/d/xray/import':{subscription:'https://portal.example/sub',links:['example']},
-   '/api/notifications':[ {id:'warning',kind:'job_failed',severity:'warning',operation:'host_key_mismatch',actor_names:'Alice',server_id:'a',server_name:'Север',created_at:now} ],
+   '/api/notifications':notices,
    '/api/push':{preferences:{}},'/api/notifications/unread-count':{count:1},'/api/vpn':{available:true,server_id:'a',server_name:'Север'},
    '/api/admin/gateways':[{id:'gw',name:'Дом',device_id:'g',hostname:'192.0.2.4',router_ip:'192.0.2.5',state:'checked'}],
    '/api/session/activity':{expires_at:'2050-01-01T00:00:00Z'}
@@ -164,10 +170,10 @@ async function run(browser,width,role,colorScheme){
   const direct=exit.getByRole('button',{name:'Прямой выход'});
   const dialog=sel('#egress-dialog'),terms=dialog.locator('[name=accept_terms]');
   const submit=dialog.locator('[type=submit]');
-  const sendEgress=async(path,mode)=>{
+  const sendEgress=async(path,mode,outbound_id)=>{
    const next=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname===path);
    await submit.click();
-   assert.deepEqual((await next).postDataJSON(),{mode,accept_terms:mode==='warp'});
+   assert.deepEqual((await next).postDataJSON(),{mode,accept_terms:mode==='warp',...outbound_id&&{outbound_id}});
    await dialog.waitFor({state:'hidden'});
    assert.deepEqual(mutations.at(-1),['POST',path,'token']);
   };
@@ -278,15 +284,131 @@ async function run(browser,width,role,colorScheme){
   await sel('[data-filter="archive"]').click();
   assert.equal(await sel('#servers [data-key="z"]').count(),1);
   assert.match(await sel('#servers [data-key="z"]').innerText(),/Добавлен .*2025[\s\S]*Удалён /);
+
+  // Dedicated exits use the ordinary SSH form, but never offer an ingress.
+  await sel('[data-filter="live"]').click();
+  await sel('#add').click();
+  const kind=sel('#server-kind'),host=form.locator('[name=hostname]');
+  assert.equal(await kind.inputValue(),'vpn');
+  await kind.selectOption('outbound');
+  assert.equal(await sel('#server-outbound-help').isVisible(),true);
+  assert.equal(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await form.locator('[name=name]').fill('Выход 1');
+  await host.fill('host.example');
+  await form.locator('[type=submit]').click();
+  await form.getByText(/укажите публичный IPv4/).waitFor();
+  const outbound={...base,id:'out1',hostname:'192.0.2.7',name:'Выход 1',vpn_state:'new',outbound:{state:'new',port:51820,links:0}};
+  inventory=[...servers,outbound];
+  await host.fill(outbound.hostname);
+  assert.deepEqual(await saveServer('POST','/api/admin/servers'),{
+   name:outbound.name,hostname:outbound.hostname,ssh_port:22,ssh_user:'root',country_code:'',city:'',
+   host_key_policy:'tofu',ssh_auth_method:'saved_key',ssh_key_id:'key',outbound:true
+  });
+  const exitCard=sel('#servers [data-key="out1"]');
+  await exitCard.waitFor();
+  assert.equal(await sel('#servers article').count(),1);
+  assert.doesNotMatch(await exitCard.textContent(),/AWG|Xray|Защита VPS/);
+  const deployExit=exitCard.getByText('Развернуть выходной сервер');
+  assert.equal(await deployExit.isDisabled(),true);
+  outbound.vpn_state='checked';
+  await exitCard.getByText('Проверить SSH').click();
+  await page.waitForFunction(()=>document.querySelector('[data-key="out1"] .primary:enabled'));
+  assert.deepEqual(mutations.at(-1),['POST','/api/admin/servers/out1/check','token']);
+  page.once('dialog',d=>d.accept());
+  outbound.outbound.state='running';
+  await deployExit.click();
+  await exitCard.locator('.status-tag.progress').waitFor();
+  assert.deepEqual(mutations.at(-1),['POST','/api/admin/servers/out1/outbound','token']);
+  assert.equal(await deployExit.isDisabled(),true);
+  Object.assign(outbound.outbound,{state:'ready',links:1,applied_at:now});
+  await updateXray({egress_mode:'outbound',outbound_id:'out1'});
+  await exitCard.locator('.server-settings > summary').click();
+  assert.equal(await exitCard.getByText('Удалить сервер').isDisabled(),true);
+  assert.match(await exitCard.innerText(),/Xray · Запад/);
+  assert.equal(await exitCard.getByText('Обслуживание на час').isVisible(),true);
+  await exitCard.getByText('Настроить защиту').click();
+  const protection=sel('#hardening-form');
+  await protection.locator('[name=ssh_port]').fill('12022');
+  await protection.locator('[name=restrict_ssh]').check();
+  assert.deepEqual(await sel('#hardening-ports li').allTextContents(),['SSH · TCP/12022 · только с IP NAS','WireGuard · UDP/51820']);
+  await protection.locator('[name=confirm]').check();
+  const hardeningRequest=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/admin/servers/out1/hardening');
+  await protection.locator('[type=submit]').click();
+  assert.deepEqual((await hardeningRequest).postDataJSON(),{edit_revision:2,enabled:true,confirm:true,ssh_port:12022,restrict_ssh:true,awg_port:51820,xray:false});
+  await protection.waitFor({state:'hidden'});
+  await exitCard.getByText('Редактировать').click();
+  assert.equal(await kind.isVisible(),false);
+  assert.equal(await host.isEditable(),false);
+  await page.keyboard.press('Escape');
+  await updateXray({egress_mode:'direct',outbound_id:''});
+
+  // Exits outside the active tab must remain selectable and changes must
+  // refresh the source card, including a change between two named exits.
+  await sel('[data-filter="xray"]').click();
+  await x.locator('.server-settings > summary').click();
+  const chooseExit=exit.getByRole('button',{name:'Через свой сервер'});
+  const picker=dialog.locator('[name=outbound_id]');
+  await chooseExit.click();
+  assert.equal(await picker.inputValue(),'out1');
+  assert.equal(await terms.isDisabled(),true);
+  await sendEgress(xrayPath,'outbound','out1');
+  await updateXray({revision:9,applied:9,egress_mode:'outbound',applied_egress_mode:'outbound',outbound_id:'out1',applied_outbound_id:'out1',outbound_health:{result:'ok',checked_at:now}});
+  assert.equal(await chooseExit.isDisabled(),true);
+  assert.match(await x.innerText(),/Выход через свой сервер подтверждён/);
+  const second={...outbound,id:'out2',hostname:'192.0.2.8',name:'Выход 2',outbound:{...outbound.outbound,links:0,state:'failed',error:'outbound_deploy_failed'}};
+  inventory.push(second,{...outbound,id:'old',deleted_at:now});
+  await page.evaluate(()=>loadServers());
+  assert.equal(await chooseExit.isDisabled(),true);
+  Object.assign(second.outbound,{state:'ready',error:''});
+  await page.evaluate(()=>loadServers());
+  await chooseExit.click();
+  assert.equal(await picker.inputValue(),'out2');
+  await sendEgress(xrayPath,'outbound','out2');
+  await updateXray({revision:10,outbound_id:'out2'});
+  assert.match(await x.locator('.xray-egress').innerText(),/Подтверждён .*Выход 1.*запрошен .*Выход 2/);
+  await updateXray({error:'outbound_egress_failed',egress_error:'outbound_egress_failed'});
+  assert.match(await x.innerText(),/Проверьте соединение между VPS/);
+  assert.match(await exit.innerText(),/Выход 2.*не подтверждён/);
+  await updateXray({applied:10,applied_outbound_id:'out2',error:'',egress_error:'',outbound_health:{result:'data',checked_at:now}});
+  assert.match(await x.locator('.outbound-status.host-warning').innerText(),/не подтверждён/);
+  await direct.click();
+  assert.equal(await picker.isDisabled(),true);
+  await sendEgress(xrayPath,'direct');
+  await updateXray({transport:'reality'});
+  assert.doesNotMatch(await x.textContent(),/WARP/);
+  await chooseExit.click();
+  await sendEgress(xrayPath,'outbound','out1');
+
+  await sel('[data-filter="awg"]').click();
+  await awg.locator('.server-settings > summary').click();
+  await awg.getByText('Через свой сервер').click();
+  assert.equal(await picker.inputValue(),'');
+  assert.equal(await picker.locator('option').count(),3);
+  await picker.selectOption('out1');
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await sendEgress('/api/admin/servers/a/egress','outbound','out1');
+  inventory=inventory.map(s=>s.id==='a'?{...s,egress_mode:'outbound',applied_egress_mode:'outbound',outbound_id:'out1',applied_outbound_id:'out1',outbound_health:{result:'ok',checked_at:'2025-01-01T10:00:00Z'}}:s);
+  await page.evaluate(()=>loadServers());
+  assert.match(await awg.innerText(),/выход через «Выход 1»/);
+  assert.match(await awg.innerText(),/Нет свежей проверки выхода/);
+  await assertLayout('servers');
+  inventory=servers;
+  xrayAdmin=xray;
   await sel('[data-view="gateways"]').click();
   await sel('#gateways .device-card').waitFor();
   await assertLayout('gateways');
   assert.equal(await sel('#gateways .protocol').count(),2);
   assert.equal(await sel('#gateways select').inputValue(),'x');
   await sel('[data-view="notifications"]').click();
-  await sel('#notifications .notice-card').waitFor();
-  assert.match(await sel('#notifications').textContent(),/отпечаток/);
-  await sel('#notifications').getByText('К серверу').click();
+  await sel('#notifications .notice-card').first().waitFor();
+  const messages=await sel('#notifications').textContent();
+  assert.match(messages,/отпечаток/);
+  assert.match(messages,/Xray · Не удалось проверить выход/);
+  assert.match(messages,/AmneziaWG · Выход через свой сервер не подтверждён/);
+  assert.match(messages,/Не удалось настроить выходной сервер/);
+  assert.equal(messages.match(/через свой сервер восстановлен/g)?.length,2);
+  assert.doesNotMatch(messages,/WARP|Cloudflare/);
+  await sel('#notifications').getByText('К серверу').first().click();
   await sel('[data-key="a"] .server-settings[open]').waitFor();
   profiles[2].server_id='z';
   profiles[2].needs_attention=true;
@@ -304,6 +426,9 @@ async function run(browser,width,role,colorScheme){
  }else{
   assert.equal(await sel('[data-view="servers"]').isVisible(),false);
   assert.equal(await owner.isVisible(),false);
+  await sel('[data-view="notifications"]').click();
+  await sel('#notifications .empty-state').waitFor();
+  assert.equal(await sel('#notifications .notice-card').count(),0);
   assert.deepEqual(mutations,[]);
  }
  assert.deepEqual(errors,[]);

@@ -32,16 +32,12 @@ function renderXrayServer(card,server,controls,tools,busy){
    address.classList.add('text-button');
   }
   line.append(address);
-  if(n.applied>0){
-   const applied=n.applied_egress_mode||'direct',desired=n.egress_mode||'direct';
-   const route=egressName(applied);
-   line.append(node('span','xray-egress',applied===desired?route:`Подтверждён ${route} · запрошен ${egressName(desired)}`));
-  }
  }
+ if(n.applied>0)line.append(node('span','xray-egress',egressSummary(n)));
  card.append(line);
  const exitError=n.egress_error||(egressErrors[n.error]?n.error:'');
  if(exitError){
-  const rolledBack=n.egress_error&&n.egress_mode==='direct'&&n.applied_egress_mode==='direct';
+  const rolledBack=n.egress_error?.startsWith('warp_')&&n.egress_mode==='direct'&&n.applied_egress_mode==='direct';
   const retry=rolledBack?' Для повторной попытки выберите «Выход через WARP» в управлении сервером.':'';
   card.append(node('p','form-error','Не удалось изменить выход Xray. '+(xrayErrors[exitError]||egressError(exitError))+retry));
  }

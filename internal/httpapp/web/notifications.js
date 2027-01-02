@@ -62,6 +62,7 @@ const jobMessages={
  migration_cleanup:['Ожидается отзыв старых ключей','Старый VPS не подтвердил отзыв. Новый профиль можно использовать.'],
  check:['Не удалось проверить SSH','Проверьте доступность VPS и настройки подключения.'],
  deploy:['Не удалось развернуть AWG','Подробности в карточке сервера.'],
+ outbound:['Не удалось настроить выходной сервер','Проверьте доступ по SSH и состояние WireGuard в карточке сервера.'],
  gateway:['Ошибка задания шлюза','Проверьте состояние VM и выбранного сервера.'],
  sync:['Ошибка синхронизации AWG','Сервер не подтвердил изменения конфигурации. Проверьте задание и состояние профилей.']
 };
@@ -69,6 +70,12 @@ function noticeMessage(n){
  if(n.kind==='job_failed')return jobMessages[n.gateway_id?'gateway':n.operation];
  if(n.kind==='host_offline')return hostMessages[n.operation];
  if(!adminView())return;
+ if(['outbound_awg','outbound_xray','outbound_xray_check'].includes(n.operation)){
+  const service=n.operation==='outbound_awg'?'AmneziaWG':'Xray';
+  if(n.kind==='warp_recovered'||n.kind==='recovery')return [service+' · Выход через свой сервер восстановлен','Проверка маршрута прошла успешно.'];
+  if(n.operation==='outbound_xray_check'||n.kind==='management')return [service+' · Не удалось проверить выход','Проверьте доступ к VPS по SSH и настройки выхода.'];
+  return [service+' · Выход через свой сервер не подтверждён','Проверьте доступность выходного сервера и соединение между VPS.'];
+ }
  if(n.kind==='warp_reconnect_failed'||n.kind==='warp_offline'&&n.operation==='warp_xhttp_failed'||n.kind==='outage'&&n.operation==='warp_awg_failed'){
   const service=n.operation?.startsWith('warp_awg')?'AmneziaWG':'Xray';
   return [service+' · Попытка восстановления WARP не удалась','Выход через WARP пока не подтверждён. Результаты проверок и статус автоповторов — в карточке сервера.'];
@@ -101,8 +108,8 @@ async function openNotice(n){
  if(server.deleted_at){serverFilter='archive';renderServers();}
  const card=[...$('#servers').children].find(c=>c.dataset.key===server.id);
  if(!card)return;
- const warpIssue=n.kind==='warp_reconnect_failed'||['warp_offline','outage'].includes(n.kind)&&n.operation?.startsWith('warp_');
- if(!server.deleted_at&&(n.kind==='job_failed'||warpIssue))$('.server-settings',card).open=true;
+ const routeIssue=n.kind==='warp_reconnect_failed'||['warp_offline','outage','management'].includes(n.kind)&&/^(warp|outbound)_/.test(n.operation);
+ if(!server.deleted_at&&(n.kind==='job_failed'||routeIssue))$('.server-settings',card).open=true;
  card.tabIndex=-1;
  card.focus({preventScroll:true});
  card.scrollIntoView({block:'start'});

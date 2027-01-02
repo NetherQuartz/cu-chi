@@ -10,21 +10,24 @@ import (
 )
 
 type XNode struct {
-	EgressMode        string `json:"egress_mode"`
-	AppliedEgressMode string `json:"applied_egress_mode"`
-	EgressError       string `json:"egress_error"`
-	ActivityEnabled   bool   `json:"activity_enabled"`
-	Transport         string `json:"transport"`
-	Domain            string `json:"domain"`
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Host              string `json:"-"`
-	SNI               string `json:"sni"`
-	Public, Short     string `json:"-"`
-	Revision          int64  `json:"revision"`
-	Applied           int64  `json:"applied"`
-	Error             string `json:"error"`
-	Published         bool   `json:"published"`
+	OutboundID        string          `json:"outbound_id,omitempty"`
+	AppliedOutboundID string          `json:"applied_outbound_id,omitempty"`
+	OutboundHealth    *OutboundHealth `json:"outbound_health,omitempty"`
+	EgressMode        string          `json:"egress_mode"`
+	AppliedEgressMode string          `json:"applied_egress_mode"`
+	EgressError       string          `json:"egress_error"`
+	ActivityEnabled   bool            `json:"activity_enabled"`
+	Transport         string          `json:"transport"`
+	Domain            string          `json:"domain"`
+	ID                string          `json:"id"`
+	Name              string          `json:"name"`
+	Host              string          `json:"-"`
+	SNI               string          `json:"sni"`
+	Public, Short     string          `json:"-"`
+	Revision          int64           `json:"revision"`
+	Applied           int64           `json:"applied"`
+	Error             string          `json:"error"`
+	Published         bool            `json:"published"`
 }
 type XDevice struct {
 	ID       string `json:"device_id"`
@@ -35,7 +38,9 @@ type XDevice struct {
 
 func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
 	rows, e := s.Pool.Query(ctx, `SELECT s.id,s.name,s.hostname,n.sni,n.public_key,n.short_id,n.revision,n.applied,n.error,n.published,n.transport,n.domain,n.activity_enabled,
- n.egress_mode,n.applied_egress_mode,n.egress_error FROM xray_nodes n JOIN servers s ON s.id=n.server_id ORDER BY s.created_at DESC`)
+ n.egress_mode,n.applied_egress_mode,n.egress_error, COALESCE(n.outbound_id::text,''), COALESCE(n.applied_outbound_id::text,''),
+ CASE WHEN h.outbound_id=n.applied_outbound_id AND n.applied=h.revision THEN jsonb_build_object('result',h.result,'checked_at',h.attempted_at) END
+ FROM xray_nodes n JOIN servers s ON s.id=n.server_id LEFT JOIN xray_warp_health h ON h.server_id=n.server_id ORDER BY s.created_at DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -44,7 +49,7 @@ func (s *Store) XNodes(ctx context.Context) ([]XNode, error) {
 	for rows.Next() {
 		var n XNode
 		if e = rows.Scan(&n.ID, &n.Name, &n.Host, &n.SNI, &n.Public, &n.Short, &n.Revision, &n.Applied, &n.Error, &n.Published, &n.Transport, &n.Domain, &n.ActivityEnabled,
-			&n.EgressMode, &n.AppliedEgressMode, &n.EgressError); e != nil {
+			&n.EgressMode, &n.AppliedEgressMode, &n.EgressError, &n.OutboundID, &n.AppliedOutboundID, &n.OutboundHealth); e != nil {
 			return nil, e
 		}
 		out = append(out, n)
@@ -149,7 +154,11 @@ func (s *Store) XDeployConfigured(ctx context.Context, u User, id string, key []
 // QueueXrayEgress changes only the node revision. Keep the identity, device
 // grants, publication and any legacy AWG configuration on the same host.
 func (s *Store) QueueXrayEgress(ctx context.Context, u User, id, mode string) error {
-	if u.Role != "admin" || (mode != "direct" && mode != "warp") {
+	return s.QueueXrayEgressVia(ctx, u, id, mode, OutboundChoice{})
+}
+
+func (s *Store) QueueXrayEgressVia(ctx context.Context, u User, id, mode string, exit OutboundChoice) error {
+	if u.Role != "admin" || (mode != "direct" && mode != "warp" && mode != "outbound") {
 		return ErrConflict
 	}
 	tx, err := vpnTx(ctx, s)
@@ -157,12 +166,12 @@ func (s *Store) QueueXrayEgress(ctx context.Context, u User, id, mode string) er
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var ready, duplicate, awgDirect bool
-	err = tx.QueryRow(ctx, `SELECT n.transport='xhttp' AND n.applied>0,
- n.egress_mode=$2 AND n.error='' AND n.egress_error='',
- s.egress_mode='direct' AND s.applied_egress_mode='direct' AND s.desired_generation=s.applied_generation
+	var ready, duplicate, awgIdleWithoutWarp bool
+	err = tx.QueryRow(ctx, `SELECT (n.transport='xhttp' OR $2<>'warp') AND n.applied>0,
+ n.egress_mode=$2 AND COALESCE(n.outbound_id::text,'')=$3 AND n.error='' AND n.egress_error='',
+ s.egress_mode<>'warp' AND s.applied_egress_mode<>'warp' AND s.desired_generation=s.applied_generation
  FROM xray_nodes n JOIN servers s ON n.server_id=s.id
- WHERE n.server_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF n`, id, mode).Scan(&ready, &duplicate, &awgDirect)
+ WHERE n.server_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF n`, id, mode, exit.ID).Scan(&ready, &duplicate, &awgIdleWithoutWarp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -171,11 +180,14 @@ func (s *Store) QueueXrayEgress(ctx context.Context, u User, id, mode string) er
 	}
 	// The single WARP registration may still be in use by an older AWG
 	// snapshot even after the administrator has requested direct again.
-	if !ready || duplicate || mode == "warp" && !awgDirect {
+	if !ready || duplicate || mode == "warp" && !awgIdleWithoutWarp {
 		return ErrConflict
 	}
-	if _, err = tx.Exec(ctx, `UPDATE xray_nodes SET egress_mode=$2,revision=nextval('xray_revision'),
- retry_at=now(),error='',egress_error='' WHERE server_id=$1`, id, mode); err != nil {
+	if err = prepareOutbound(ctx, tx, id, "xray", mode, exit); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE xray_nodes SET egress_mode=$2,outbound_id=NULLIF($3,'')::uuid,revision=nextval('xray_revision'),
+ retry_at=now(),error='',egress_error='' WHERE server_id=$1`, id, mode, exit.ID); err != nil {
 		return err
 	}
 	if err = audit(ctx, tx, u.ID, "server.xray_egress_"+mode+"_queued", id); err != nil {
@@ -328,14 +340,14 @@ func (s *Store) ArchivedXServers(ctx context.Context, u User) (map[string][]stri
 }
 
 type XWork struct {
-	ID, SNI, Transport, Domain string
-	EgressMode                 string
-	warpAttempt                int64
-	firstWarpAttempt           bool
-	Revision                   int64
-	Key                        []byte
-	Clients                    []XDevice
-	StatsLabels                map[string]string
+	ID, SNI, Transport, Domain, OutboundID string
+	EgressMode                             string
+	warpAttempt                            int64
+	firstWarpAttempt                       bool
+	Revision                               int64
+	Key                                    []byte
+	Clients                                []XDevice
+	StatsLabels                            map[string]string
 }
 
 func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
@@ -345,15 +357,18 @@ func (s *Store) XNext(ctx context.Context) (w XWork, err error) {
 	}
 	defer tx.Rollback(ctx)
 	var enablingWarp bool
-	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity,transport,domain,egress_mode,warp_attempt,
- egress_mode='warp' AND applied_egress_mode='direct' FROM xray_nodes
- WHERE revision>applied AND retry_at<=now() ORDER BY retry_at,server_id LIMIT 1`).Scan(
-		&w.ID, &w.SNI, &w.Revision, &w.Key, &w.Transport, &w.Domain, &w.EgressMode, &w.warpAttempt, &enablingWarp)
+	e = tx.QueryRow(ctx, `SELECT server_id,sni,revision,identity,transport,domain,egress_mode,COALESCE(outbound_id::text,''),warp_attempt,
+ egress_mode='warp' AND applied_egress_mode<>'warp' FROM xray_nodes
+ WHERE revision>applied AND retry_at<=now()
+ AND NOT EXISTS(SELECT 1 FROM outbound_links l JOIN outbound_nodes o ON o.server_id=l.exit_id
+ WHERE l.exit_id=xray_nodes.outbound_id AND l.entry_id=xray_nodes.server_id AND l.protocol='xray'
+ AND l.generation>o.applied AND o.state IN ('queued','running')) ORDER BY retry_at,server_id LIMIT 1`).Scan(
+		&w.ID, &w.SNI, &w.Revision, &w.Key, &w.Transport, &w.Domain, &w.EgressMode, &w.OutboundID, &w.warpAttempt, &enablingWarp)
 	if e != nil {
 		return w, e
 	}
 	// Record a possible transition before SSH. After a lost acknowledgement,
-	// even a clean failure on a retry cannot prove the live mode is direct.
+	// even a clean failure on a retry cannot prove the live mode is unchanged.
 	if enablingWarp {
 		w.firstWarpAttempt = w.warpAttempt == 0
 		// The same revision can be claimed again after a worker restart.
@@ -393,7 +408,7 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 	if failure != "" {
 		// These results guarantee that no switch took place or that the
 		// previous release was restored. A failed trial must not keep future
-		// grants and revocations from reaching a working direct deployment.
+		// grants and revocations from reaching the previous deployment.
 		safeFailure := w.firstWarpAttempt && (failure == "warp_registration_failed" ||
 			failure == "warp_configuration_invalid" || failure == "warp_egress_failed")
 		if safeFailure {
@@ -404,8 +419,9 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 			}
 		}
 		_, e = tx.Exec(ctx, `UPDATE xray_nodes SET error=$3,retry_at=now()+interval '3 minutes',
- egress_error=CASE WHEN egress_mode<>applied_egress_mode THEN $3 ELSE egress_error END,
+ egress_error=CASE WHEN egress_mode<>applied_egress_mode OR outbound_id IS DISTINCT FROM applied_outbound_id THEN $3 ELSE egress_error END,
  egress_mode=CASE WHEN $4 THEN applied_egress_mode ELSE egress_mode END,
+ outbound_id=CASE WHEN $4 THEN applied_outbound_id ELSE outbound_id END,
  revision=CASE WHEN $4 THEN nextval('xray_revision') ELSE revision END
  WHERE server_id=$1 AND revision=$2 AND applied<$2`, w.ID, w.Revision, failure, safeFailure)
 	} else {
@@ -414,24 +430,30 @@ func (s *Store) XFinish(ctx context.Context, w XWork, sni, failure string) error
 		}
 		// New grants or an explicit mode change can arrive while SSH is in
 		// flight. Confirm the snapshot actually installed, never the latest wish.
-		tag, err := tx.Exec(ctx, `UPDATE xray_nodes SET applied=$2,sni=$3,activity_enabled=$5,applied_egress_mode=$6,
+		tag, err := tx.Exec(ctx, `UPDATE xray_nodes SET applied=$2,sni=$3,activity_enabled=$5,applied_egress_mode=$6,applied_outbound_id=NULLIF($8,'')::uuid,
  error=CASE WHEN revision=$2 THEN '' ELSE error END,
- egress_error=CASE WHEN egress_mode=$6 AND applied_egress_mode<>$6 AND (revision=$2 OR error='') THEN '' ELSE egress_error END,
+ egress_error=CASE WHEN egress_mode=$6 AND COALESCE(outbound_id::text,'')=$8 AND (applied_egress_mode<>$6 OR applied_outbound_id IS DISTINCT FROM NULLIF($8,'')::uuid) AND (revision=$2 OR error='') THEN '' ELSE egress_error END,
  warp_attempt=CASE WHEN warp_attempt=$7 OR $6='warp' THEN 0 ELSE warp_attempt END
- WHERE server_id=$1 AND domain=$4 AND applied<$2 AND revision>=$2`, w.ID, w.Revision, sni, w.Domain, w.StatsLabels != nil, w.EgressMode, w.warpAttempt)
+ WHERE server_id=$1 AND domain=$4 AND applied<$2 AND revision>=$2`, w.ID, w.Revision, sni, w.Domain, w.StatsLabels != nil, w.EgressMode, w.warpAttempt, w.OutboundID)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
+		if e = pruneOutbound(ctx, tx, w.ID, "xray"); e != nil {
+			return e
+		}
 		if w.EgressMode != "warp" {
 			if _, err = tx.Exec(ctx, `DELETE FROM warp_watch WHERE server_id=$1 AND protocol='xhttp'`, w.ID); err != nil {
 				return err
 			}
-			if _, err = tx.Exec(ctx, `DELETE FROM xray_warp_health WHERE server_id=$1`, w.ID); err != nil {
-				return err
-			}
+		}
+		if _, err = tx.Exec(ctx, `WITH previous AS (
+ DELETE FROM xray_warp_health WHERE server_id=$1 AND ($2='direct' OR outbound_id IS DISTINCT FROM NULLIF($3,'')::uuid) RETURNING incident_id
+ ) UPDATE notifications SET expires_at=LEAST(expires_at,now())
+ WHERE kind='warp_offline' AND incident_id IN (SELECT incident_id FROM previous)`, w.ID, w.EgressMode, w.OutboundID); err != nil {
+			return err
 		}
 		e = replaceXrayCounters(ctx, tx, w)
 		if e == nil {

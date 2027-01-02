@@ -2,7 +2,6 @@ package deployer
 
 import (
 	_ "embed"
-	"net/netip"
 	"strconv"
 	"strings"
 
@@ -118,7 +117,5 @@ func warpEvidence(out string) WarpCheck {
 
 // These are observations only. They are never used as dial targets.
 func warpAddress(raw string) bool {
-	ip, err := netip.ParseAddr(raw)
-	return err == nil && ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
-		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && ip.As4()[0] != 0 && ip.As4()[0] < 240
+	return egress.ValidOutboundIP(raw)
 }

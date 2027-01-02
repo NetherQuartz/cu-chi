@@ -38,6 +38,9 @@ type Sample struct {
 	Reachability *Reachability `json:"reachability,omitempty"`
 	Peers        []Peer        `json:"-"`
 	XrayStats    *XrayStats    `json:"-"`
+
+	// Listener observed inside the owned exit container. No check on ingress hosts.
+	OutboundListener *bool `json:"outbound_listener,omitempty"`
 }
 type Point struct {
 	Sample

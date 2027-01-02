@@ -130,7 +130,7 @@ table $family docker_test {
     chain nat_pre {
         type nat hook prerouting priority dstnat; policy accept;
         fib daddr type local tcp dport { 443, 9443 } dnat to $dest:8443
-        fib daddr type local udp dport 32100 dnat to $dest:51820
+        fib daddr type local udp dport { 32100, 51820 } dnat to $dest:51820
     }
 }
 NFT
@@ -161,6 +161,17 @@ probe "$client" 192.0.2.1 t32022 drop
 probe "$client" 192.0.2.1 t32023 allow
 probe "$client" 192.0.2.1 t443 drop
 probe "$client" 2001:db8:1::1 u32100 drop
+# Dedicated exit with restricted SSH. Permit the exact WG mapping, deny
+# unrelated HTTPS and a second DNAT mapping to the very same listener.
+apply 32024 192.0.2.2 0 51820 22
+probe "$client" 192.0.2.1 t32024 allow
+probe "$client" 2001:db8:1::1 t32024 drop
+probe "$client" 192.0.2.1 t22 drop
+probe "$client" 192.0.2.1 t443 drop
+probe "$client" 192.0.2.1 u51820 allow
+probe "$client" 192.0.2.1 u32100 drop
+probe "$client" 198.51.100.2 u51820 drop
+probe "$container" 192.0.2.2 t8080 allow
 nft delete table inet cuchi_guard
 probe "$client" 192.0.2.1 t22 allow
 probe "$client" 192.0.2.1 t9443 allow

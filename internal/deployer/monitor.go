@@ -196,7 +196,7 @@ func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) 
 			if err != nil {
 				return s, bad
 			}
-		case "TUNNEL", "XRAY", "SITE":
+		case "TUNNEL", "XRAY", "SITE", "OUTBOUND":
 			if len(f) != 2 || (f[1] != "0" && f[1] != "1") {
 				return s, bad
 			}
@@ -208,6 +208,8 @@ func parseObservation(out string, at time.Time) (s telemetry.Sample, err error) 
 				s.Xray = &running
 			case "SITE":
 				s.Site = &running
+			case "OUTBOUND":
+				s.OutboundListener = &running
 			}
 		case "PEER", "HANDSHAKE":
 			want := 4
