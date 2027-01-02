@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/NetherQuartz/cu-chi/internal/egress"
@@ -79,6 +81,63 @@ func dial(ctx context.Context, c Credentials) (*ssh.Client, error) {
 	default:
 		return nil, errors.New("SSH authentication method invalid")
 	}
+	// Pins identify one public key, not an algorithm. Keep the usual Go
+	// negotiation on the first attempt. Only a rejected key permits trying
+	// another key type, always with the same pin and before authentication.
+	check := PinnedHostKey(c.Fingerprint)
+	var algorithms []string
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	for {
+		cfg := &ssh.ClientConfig{User: c.User, Auth: []ssh.AuthMethod{auth}, HostKeyAlgorithms: algorithms}
+		// x/crypto can invoke this callback again on rekey. Only the initial
+		// key exchange can authorize a retry.
+		type observation struct {
+			kind    string
+			matched bool
+		}
+		var first atomic.Pointer[observation]
+		cfg.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+			err := check(host, remote, key)
+			first.CompareAndSwap(nil, &observation{key.Type(), err == nil})
+			return err
+		}
+		client, err := dialSSH(ctx, c, cfg)
+		seen := first.Load()
+		if err == nil || seen != nil && seen.matched {
+			return client, err
+		}
+		if seen == nil {
+			if algorithms != nil {
+				// A secondary network or negotiation failure must not mask
+				// the mismatch on the original connection.
+				return nil, ErrHostKey
+			}
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ErrHostKey
+		}
+		next := remainingHostKeys(algorithms, seen.kind)
+		if len(next) == 0 || algorithms != nil && len(next) == len(algorithms) {
+			return nil, ErrHostKey
+		}
+		algorithms = next
+	}
+}
+
+func remainingHostKeys(previous []string, rejected string) []string {
+	if previous == nil {
+		previous = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384,
+			ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	}
+	return slices.DeleteFunc(slices.Clone(previous), func(algo string) bool {
+		// Both RSA signature algorithms use a single ssh-rsa public key.
+		return algo == rejected || rejected == ssh.KeyAlgoRSA && (algo == ssh.KeyAlgoRSASHA512 || algo == ssh.KeyAlgoRSASHA256)
+	})
+}
+
+func dialSSH(ctx context.Context, c Credentials, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	d := net.Dialer{Timeout: 10 * time.Second}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	raw, err := d.DialContext(ctx, "tcp", addr)
@@ -88,7 +147,6 @@ func dial(ctx context.Context, c Credentials) (*ssh.Client, error) {
 	raw.SetDeadline(time.Now().Add(15 * time.Second))
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
-	cfg := &ssh.ClientConfig{User: c.User, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: PinnedHostKey(c.Fingerprint)}
 	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
 	if err != nil {
 		raw.Close()

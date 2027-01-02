@@ -2,8 +2,11 @@ package deployer
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -27,6 +30,7 @@ func TestPinnedSSHHandshakeRejectsChangedHost(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer listener.Close()
 		for i := 0; i < 2; i++ {
 			raw, err := listener.Accept()
 			if err != nil {
@@ -55,6 +59,99 @@ func TestPinnedSSHHandshakeRejectsChangedHost(t *testing.T) {
 	}
 	<-done
 }
+
+func TestSSHPinnedKeyAmongMultipleHostKeys(t *testing.T) {
+	signer := func(key any, err error) ssh.Signer {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ec := signer(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	ed := signer(key, err)
+	rs := signer(rsa.GenerateKey(rand.Reader, 2048))
+	unknown := signer(ecdsa.GenerateKey(elliptic.P384(), rand.Reader))
+	keys := []ssh.Signer{rs, ed, ec}
+	for _, tc := range []struct {
+		name            string
+		keys            []ssh.Signer
+		pin             ssh.Signer
+		wantErr         error
+		wantConnections int
+	}{
+		{"initial ECDSA match", keys, ec, nil, 1},
+		{"Ed25519", keys, ed, nil, 2},
+		{"Ed25519 reordered", []ssh.Signer{ec, rs, ed}, ed, nil, 2},
+		{"RSA", keys, rs, nil, 3},
+		{"initial password rejected", keys, ec, ErrSSHHandshake, 1},
+		{"password rejected after match", keys, ed, ErrSSHHandshake, 2},
+		{"no matching pin", keys, unknown, ErrHostKey, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only the matching connection may get as far as user authentication.
+			var connections int
+			var authenticated []int
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					raw, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					connections++
+					raw.SetDeadline(time.Now().Add(5 * time.Second))
+					cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+						authenticated = append(authenticated, connections)
+						if tc.wantErr == ErrSSHHandshake {
+							return nil, errors.New("denied")
+						}
+						return nil, nil
+					}}
+					for _, hostKey := range tc.keys {
+						cfg.AddHostKey(hostKey)
+					}
+					server, _, _, err := ssh.NewServerConn(raw, cfg)
+					if err == nil {
+						server.Close()
+					}
+					raw.Close()
+				}
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			c := Credentials{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, User: "root",
+				AuthMethod: "password", Password: []byte("test"), Fingerprint: ssh.FingerprintSHA256(tc.pin.PublicKey())}
+			client, err := dial(ctx, c)
+			if client != nil {
+				client.Close()
+			}
+			listener.Close()
+			<-done
+			if !errors.Is(err, tc.wantErr) || connections != tc.wantConnections {
+				t.Fatalf("got %d connections, %v; want %d, %v", connections, err, tc.wantConnections, tc.wantErr)
+			}
+			if tc.wantErr == ErrHostKey {
+				if len(authenticated) != 0 {
+					t.Fatalf("sent credentials to unpinned host on connections %v", authenticated)
+				}
+			} else if len(authenticated) != 1 || authenticated[0] != tc.wantConnections {
+				t.Fatalf("sent credentials on connections %v, want only %d", authenticated, tc.wantConnections)
+			}
+		})
+	}
+}
+
 func TestShellQuotingAndRuntimePin(t *testing.T) {
 	value := "$(exit 9) `exit 8` '\n; exit 7"
 	result, err := exec.Command("/bin/sh", "-c", "printf %s "+quote(value)).Output()
@@ -142,6 +239,7 @@ func TestSSHPasswordAndHostPin(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer listener.Close()
 		for n := 0; n < 3; n++ {
 			raw, err := listener.Accept()
 			if err != nil {
